@@ -56,6 +56,13 @@ mod tests {
                 assert!(o.bonds.iter().any(|x| x.idx as usize == i), "asymmetric bond");
             }
         }
+        // После пересчёта компонент у каждого генома ровно один организм (фрагменты мутируют).
+        w.components();
+        let mut org_of = std::collections::HashMap::new();
+        for c in w.cells.iter().filter(|c| c.alive) {
+            let o = *org_of.entry(c.genome).or_insert(c.organism);
+            assert_eq!(o, c.organism, "геном {} у двух организмов", c.genome);
+        }
         // Счётчики ссылок на геномы сходятся.
         let mut refs = vec![0u32; w.genomes.len()];
         for c in w.cells.iter().filter(|c| c.alive) {
@@ -109,6 +116,26 @@ mod tests {
             "изменение энергии {actual:.4} != журнал {expected:.4} ({:?})",
             w.stats.energy
         );
+    }
+
+    /// То же с жерлами, распадом пищи и экономией ткани.
+    #[test]
+    fn energy_is_accounted_with_vents() {
+        let mut p = small();
+        p.vents = 3;
+        p.vent_life = 400;
+        p.nutrient_decay = 0.001;
+        p.tissue_saving = 0.4;
+        let mut w = World::new(p, 21);
+        let e0 = w.total_energy();
+        let n0 = w.stats.energy.net();
+        for _ in 0..1500 {
+            w.step();
+        }
+        assert!(w.stats.energy.vent_in > 0.0 && w.stats.energy.decay_out > 0.0);
+        let actual = w.total_energy() - e0;
+        let expected = w.stats.energy.net() - n0;
+        assert!((actual - expected).abs() / e0.max(1.0) < 1e-3, "{actual:.4} != {expected:.4}");
     }
 
     #[test]

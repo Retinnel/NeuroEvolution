@@ -41,6 +41,8 @@ pub struct EnergyLedger {
     pub photo_in: f64,
     /// Самовосстановление питательных веществ.
     pub regen_in: f64,
+    /// Жерла.
+    pub vent_in: f64,
     /// Самозарождение случайных клеток.
     pub spawn_in: f64,
     /// Смерть: `body_value` трупа минус списанный отрицательный остаток энергии.
@@ -51,14 +53,17 @@ pub struct EnergyLedger {
     pub divide_out: f64,
     /// Доход сверх `max_energy`, который клетка не смогла удержать.
     pub overflow_out: f64,
+    /// Распад питательных веществ.
+    pub decay_out: f64,
 }
 
 impl EnergyLedger {
     pub fn net(&self) -> f64 {
-        self.photo_in + self.regen_in + self.spawn_in + self.death_in
+        self.photo_in + self.regen_in + self.vent_in + self.spawn_in + self.death_in
             - self.metabolism_out
             - self.divide_out
             - self.overflow_out
+            - self.decay_out
     }
 }
 
@@ -72,6 +77,8 @@ pub struct Stats {
     pub spores: u64,
     pub syn_grown: u64,
     pub syn_pruned: u64,
+    /// Распады организмов, давшие фрагментам мутировавший геном.
+    pub fragments: u64,
     pub energy: EnergyLedger,
 }
 
@@ -85,6 +92,7 @@ impl Default for Stats {
             spores: 0,
             syn_grown: 0,
             syn_pruned: 0,
+            fragments: 0,
             energy: EnergyLedger::default(),
         }
     }

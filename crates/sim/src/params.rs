@@ -61,6 +61,19 @@ pub struct Params {
     pub day_length: f32,
     pub night_light: f32,
     pub spot_speed: f32,
+    /// Доля пищи, распадающаяся за тик: без распада градиенты вокруг жерл расползаются в ровный фон.
+    pub nutrient_decay: f32,
+    /// Число одновременно действующих жерл (точечных источников пищи).
+    pub vents: usize,
+    /// Сколько пищи жерло выдаёт за тик на пике.
+    pub vent_rate: f32,
+    /// Средняя продолжительность жизни жерла, тиков.
+    pub vent_life: u32,
+
+    // --- выгода многоклеточности ---
+    /// Насколько дешевле базовый метаболизм у клетки, окружённой соседями по организму
+    /// (0.4 — при `max_bonds` связях платит 60% `base_cost`): ткань теряет меньше энергии.
+    pub tissue_saving: f32,
 }
 
 macro_rules! scalar_params {
@@ -145,6 +158,11 @@ scalar_params!(
     day_length,
     night_light,
     spot_speed,
+    nutrient_decay,
+    vents,
+    vent_rate,
+    vent_life,
+    tissue_saving,
 );
 
 impl Default for Params {
@@ -192,14 +210,21 @@ impl Default for Params {
             sensor_range: 60.0,
 
             field_res: 20.0,
-            nutrient_regen: 0.0004,
+            // Пища в основном идёт от жерл; ровный фоновый прирост слабый.
+            nutrient_regen: 0.0001,
             nutrient_cap: 1.0,
-            nutrient_diffusion: 0.08,
+            nutrient_diffusion: 0.5,
             light_base: 0.06,
             light_spots: 5,
             day_length: 6000.0,
             night_light: 0.25,
             spot_speed: 1.0,
+            nutrient_decay: 0.0005,
+            vents: 8,
+            vent_rate: 3.0,
+            vent_life: 12_000,
+
+            tissue_saving: 0.0,
         }
     }
 }

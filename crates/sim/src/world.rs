@@ -14,7 +14,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, CellRef, Synapse};
-use crate::field::{compute_light, Field, LightSpot};
+use crate::field::{compute_light, Field, LightSpot, Vent};
 use crate::genome::*;
 use crate::grid::Grid;
 use crate::params::Params;
@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 2;
+pub const SAVE_VERSION: u32 = 3;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -47,6 +47,7 @@ pub struct World {
     pub nutrients: Field,
     pub light: Field,
     pub spots: Vec<LightSpot>,
+    pub vents: Vec<Vent>,
     pub stats: Stats,
     #[serde(skip)]
     grid: Grid,
@@ -109,6 +110,14 @@ impl World {
     pub fn new(params: Params, seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         let spots = (0..params.light_spots).map(|_| LightSpot::random(&mut rng, params.world_size)).collect();
+        // Жерла стартуют с разным возрастом, чтобы не гасли все разом.
+        let vents = (0..params.vents)
+            .map(|_| {
+                let mut v = Vent::random(&mut rng, params.world_size, params.vent_life);
+                v.age = rng.below(v.life as usize) as u32;
+                v
+            })
+            .collect();
         let nutrients = Field::new(params.world_size, params.field_res, params.nutrient_cap * 0.5);
         let light = Field::new(params.world_size, params.field_res, 0.0);
         let mut w = Self {
@@ -125,6 +134,7 @@ impl World {
             nutrients,
             light,
             spots,
+            vents,
             stats: Stats::default(),
             grid: Grid::default(),
             timings: Timings::default(),
@@ -712,8 +722,10 @@ impl World {
                     if !c.alive {
                         return EnergyFlow { ni: u32::MAX, ..Default::default() };
                     }
-                    let mut cost =
-                        p.base_cost + p.type_cost[c.kind as usize] + p.synapse_cost * c.syn.len() as f32;
+                    // Клетка в ткани теряет меньше энергии: экономия растёт с числом связей.
+                    let embedded = (c.bonds.len() as f32 / p.max_bonds.max(1) as f32).min(1.0);
+                    let base = p.base_cost * (1.0 - p.tissue_saving * embedded);
+                    let mut cost = base + p.type_cost[c.kind as usize] + p.synapse_cost * c.syn.len() as f32;
                     if c.kind == CellType::Motor {
                         cost += p.motor_act_cost * c.act.abs();
                     }
@@ -973,6 +985,16 @@ impl World {
     }
 
     fn environment_pass(&mut self, p: &Params) {
+        let led = &mut self.stats.energy;
+        if p.nutrient_decay > 0.0 {
+            let mut decayed = 0.0f64;
+            for v in self.nutrients.data.iter_mut() {
+                let d = *v * p.nutrient_decay;
+                *v -= d;
+                decayed += d as f64;
+            }
+            led.decay_out += decayed;
+        }
         let mut regen = 0u64;
         for v in self.nutrients.data.iter_mut() {
             if *v < p.nutrient_cap {
@@ -980,10 +1002,50 @@ impl World {
                 regen += 1;
             }
         }
-        self.stats.energy.regen_in += regen as f64 * p.nutrient_regen as f64;
+        led.regen_in += regen as f64 * p.nutrient_regen as f64;
+        self.vents_pass(p);
         if self.tick % 5 == 0 {
             self.nutrients.diffuse(p.nutrient_diffusion);
         }
+    }
+
+    /// Жерла: стареют, выдают пищу пятном 3×3 ячейки, погасшие появляются в новом месте.
+    /// Число жерл следует за `params.vents` (его можно менять на лету).
+    fn vents_pass(&mut self, p: &Params) {
+        let w = p.world_size;
+        self.vents.truncate(p.vents);
+        while self.vents.len() < p.vents {
+            let v = Vent::random(&mut self.rng, w, p.vent_life);
+            self.vents.push(v);
+        }
+        let cell = self.nutrients.cell;
+        let mut emitted = 0.0f64;
+        for k in 0..self.vents.len() {
+            let v = &mut self.vents[k];
+            v.age += 1;
+            if v.age >= v.life {
+                *v = Vent::random(&mut self.rng, w, p.vent_life);
+            }
+            let v = &self.vents[k];
+            let total = p.vent_rate * v.strength();
+            if total <= 0.0 {
+                continue;
+            }
+            let pos = v.pos;
+            for dy in -1i32..=1 {
+                for dx in -1i32..=1 {
+                    let share = match dx.abs() + dy.abs() {
+                        0 => 0.4,
+                        1 => 0.1,
+                        _ => 0.05,
+                    };
+                    let q = (pos + Vec2::new(dx as f32, dy as f32) * cell).rem_euclid(Vec2::splat(w));
+                    self.nutrients.add(q, total * share);
+                }
+            }
+            emitted += total as f64;
+        }
+        self.stats.energy.vent_in += emitted;
     }
 
     fn death_pass(&mut self) {
@@ -1038,6 +1100,57 @@ impl World {
                 c.organism = roots[i];
                 c.org_size = size[roots[i] as usize];
             }
+        }
+        self.mutate_fragments(&roots, &size);
+    }
+
+    /// Распад организма — тоже размножение: крупнейший фрагмент сохраняет геном, остальные
+    /// получают мутировавшую копию, как спора. Без этого линия, размножающаяся только распадом,
+    /// захватывала мир и эволюция останавливалась (среднее поколение застывало на нуле).
+    /// Заодно организм всегда остаётся связной компонентой с собственным геномом.
+    fn mutate_fragments(&mut self, roots: &[u32], size: &[u32]) {
+        let n = self.cells.len();
+        // Крупнейший фрагмент каждого генома (при равенстве — с меньшим корнем).
+        let mut keeper: Vec<(u32, u32)> = vec![(u32::MAX, 0); self.genomes.len()];
+        for i in 0..n {
+            let c = &self.cells[i];
+            if !c.alive || roots[i] as usize != i {
+                continue;
+            }
+            let k = &mut keeper[c.genome as usize];
+            if size[i] > k.1 {
+                *k = (i as u32, size[i]);
+            }
+        }
+        let mut remap = vec![u32::MAX; n];
+        let mut any = false;
+        for i in 0..n {
+            let c = &self.cells[i];
+            if !c.alive || roots[i] as usize != i || keeper[c.genome as usize].0 == i as u32 {
+                continue;
+            }
+            let gi = c.genome;
+            let id = self.next_id();
+            let g = self.genomes[gi as usize].as_ref().expect("live genome").g.mutated(&mut self.rng, id);
+            remap[i] = self.add_genome(g);
+            self.stats.fragments += 1;
+            any = true;
+        }
+        if !any {
+            return;
+        }
+        for i in 0..n {
+            if !self.cells[i].alive {
+                continue;
+            }
+            let ng = remap[roots[i] as usize];
+            if ng == u32::MAX {
+                continue;
+            }
+            let old = self.cells[i].genome;
+            self.cells[i].genome = ng;
+            self.genomes[ng as usize].as_mut().expect("new genome").refs += 1;
+            self.genome_dec(old);
         }
     }
 

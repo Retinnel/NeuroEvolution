@@ -110,6 +110,29 @@ impl LightSpot {
     }
 }
 
+/// «Жерло»: точечный источник питательных веществ. Живёт ограниченное время, плавно
+/// разгорается и гаснет, потом появляется в другом месте. Вокруг него за счёт диффузии и
+/// распада пищи стоит градиент, по которому сенсоры могут найти еду.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Vent {
+    pub pos: Vec2,
+    pub age: u32,
+    pub life: u32,
+}
+
+impl Vent {
+    pub fn random(rng: &mut Rng, world: f32, life_mean: u32) -> Self {
+        let life = ((life_mean as f32 * rng.range(0.5, 1.5)) as u32).max(10);
+        Self { pos: Vec2::new(rng.range(0.0, world), rng.range(0.0, world)), age: 0, life }
+    }
+
+    /// Сила 0..1: разгорается за первые 15% жизни и гаснет за последние 15%.
+    pub fn strength(&self) -> f32 {
+        let t = self.age as f32 / self.life.max(1) as f32;
+        (t / 0.15).min((1.0 - t) / 0.15).clamp(0.0, 1.0)
+    }
+}
+
 pub fn day_factor(params: &Params, tick: u64) -> f32 {
     let phase = (tick as f32 / params.day_length) * std::f32::consts::TAU;
     let d = 0.5 + 0.5 * phase.sin();
