@@ -17,6 +17,11 @@
 
 ## Запуск
 
+Проще всего — двойной клик по **`run.bat`** в корне проекта: меню с новым миром, продолжением
+сохранений и ночной эволюцией без графики. Первая сборка займёт 5–15 минут.
+
+Вручную:
+
 ```powershell
 cargo run --release -p neurogame
 ```
@@ -34,6 +39,15 @@ cargo run --release -p sim --bin evolve -- --ticks 1000000 --save saves/long.wor
 ```
 
 Продолжить: `--load saves/long.world --save saves/long.world`. Потом открыть этот файл в игре.
+
+Эксперимент с параметрами — несколько миров параллельно, CSV и итоговая таблица для сравнения:
+
+```powershell
+cargo run --release -p sim --bin evolve -- --seeds 1..4 --ticks 30000 --set light_gain=0.025 --label lowlight --csv runs/exp.csv
+```
+
+Список параметров: `--params`. В таблице главное — `meansz` (средний размер многоклеточных) и
+`arcsN` (организмы с цепочкой сенсор → нейрон → мотор).
 
 ## Управление
 
