@@ -1,0 +1,19 @@
+[package]
+name = "neurogame"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sim = { path = "../sim" }
+bevy = { version = "0.20.1", default-features = false, features = [
+    "default_app",
+    "std",
+    "bevy_winit",
+    "multi_threaded",
+    "default_font",
+    "2d_bevy_render",
+    "tonemapping_luts",
+    "ktx2",
+    "zstd_rust",
+] }
+bevy_egui = { version = "0.43.2", default-features = false, features = ["render", "default_fonts"] }
