@@ -1,5 +1,12 @@
-//! Владение миром, пошаговый прогон с бюджетом времени, выбор организма, сохранения.
+//! Владение миром, прогон симуляции в фоновом потоке, выбор организма, сохранения.
+//!
+//! Мир «живёт» в главном потоке с `First` по `PostUpdate` кадра: его читают рендер, интерфейс и
+//! выбор организма, и все они видят одно согласованное состояние. В `Last` мир отдаётся потоку
+//! симуляции и шагает, пока главный поток ждёт отрисовку и vsync, а в `First` следующего кадра
+//! возвращается. Поэтому остальной код работает с `sim.world` как с обычным полем.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
 use bevy::prelude::*;
@@ -30,6 +37,54 @@ pub struct SimState {
     pub follow: bool,
     pub autosave_every: u64,
     pub message: Option<(String, Instant)>,
+    worker: SimWorker,
+}
+
+struct Job {
+    world: World,
+    max_ticks: u32,
+    /// Бюджет времени от момента передачи мира.
+    max_ms: f32,
+}
+
+/// Поток симуляции. Пока настоящий мир у него, в `SimState::world` лежит пустая заглушка.
+struct SimWorker {
+    tx: mpsc::Sender<Job>,
+    rx: Mutex<mpsc::Receiver<World>>,
+    stop: Arc<AtomicBool>,
+    placeholder: Option<World>,
+    /// Мир сейчас в потоке; тик и время, когда его отдали.
+    away: Option<(u64, Instant)>,
+}
+
+impl SimWorker {
+    fn spawn() -> Self {
+        let (tx, job_rx) = mpsc::channel::<Job>();
+        let (res_tx, rx) = mpsc::channel::<World>();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        std::thread::Builder::new()
+            .name("sim".into())
+            .spawn(move || {
+                for Job { mut world, max_ticks, max_ms } in job_rx {
+                    let t = Instant::now();
+                    let mut n = 0;
+                    while n < max_ticks && !flag.load(Ordering::Acquire) && t.elapsed().as_secs_f32() * 1000.0 < max_ms {
+                        world.step();
+                        n += 1;
+                    }
+                    if res_tx.send(world).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("не запустить поток симуляции");
+        let placeholder = World::new(
+            Params { world_size: 40.0, field_res: 20.0, initial_cells: 0, min_cells: 0, light_spots: 0, ..Params::default() },
+            0,
+        );
+        Self { tx, rx: Mutex::new(rx), stop, placeholder: Some(placeholder), away: None }
+    }
 }
 
 impl SimState {
@@ -54,7 +109,32 @@ impl SimState {
             follow: false,
             autosave_every: 50_000,
             message: None,
+            worker: SimWorker::spawn(),
         }
+    }
+
+    /// Отдать мир потоку симуляции.
+    fn send_to_worker(&mut self, max_ticks: u32, max_ms: f32) {
+        if self.worker.away.is_some() {
+            return;
+        }
+        let placeholder = self.worker.placeholder.take().expect("заглушка мира");
+        let world = std::mem::replace(&mut self.world, placeholder);
+        let tick = world.tick;
+        self.worker.stop.store(false, Ordering::Release);
+        self.worker.tx.send(Job { world, max_ticks, max_ms }).expect("поток симуляции упал");
+        self.worker.away = Some((tick, Instant::now()));
+    }
+
+    /// Забрать мир обратно (ждёт, пока поток доделает текущий тик). Возвращает тик на момент отдачи.
+    fn take_from_worker(&mut self, interrupt: bool) -> Option<u64> {
+        let (tick, _) = self.worker.away.take()?;
+        if interrupt {
+            self.worker.stop.store(true, Ordering::Release);
+        }
+        let world = self.worker.rx.lock().unwrap().recv().expect("поток симуляции упал");
+        self.worker.placeholder = Some(std::mem::replace(&mut self.world, world));
+        Some(tick)
     }
 
     pub fn notify(&mut self, s: impl Into<String>) {
@@ -171,25 +251,32 @@ fn seed_from_time() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
 }
 
-pub fn step_sim(mut sim: ResMut<SimState>, time: Res<Time>) {
-    sim.ticks_this_frame = 0;
-    if !sim.paused {
-        let start = Instant::now();
-        let budget_ms = if sim.turbo { 45.0 } else { 14.0 };
-        let target = if sim.turbo { u32::MAX } else { sim.ticks_per_frame };
-        let mut n = 0;
-        while n < target && start.elapsed().as_secs_f32() * 1000.0 < budget_ms {
-            sim.world.step();
-            n += 1;
-            let every = sim.autosave_every;
-            if every > 0 && sim.world.tick % every == 0 {
-                sim.save(AUTO_SAVE);
-            }
+/// `First`: вернуть мир из потока симуляции, обновить счётчики, автосейв и выбор.
+pub fn take_world(mut sim: ResMut<SimState>, time: Res<Time>) {
+    // В турбо-режиме прерываем поток сразу, иначе даём ему добить `ticks_per_frame` в бюджете.
+    let turbo = sim.turbo;
+    let sent = sim.take_from_worker(turbo);
+    let done = sent.map(|t| (sim.world.tick - t) as u32).unwrap_or(0);
+    sim.ticks_this_frame = done;
+    if let Some(t) = sent {
+        let every = sim.autosave_every;
+        if every > 0 && sim.world.tick / every > t / every {
+            sim.save(AUTO_SAVE);
         }
-        sim.ticks_this_frame = n;
     }
     let dt = time.delta_secs().max(1e-4);
     let inst = sim.ticks_this_frame as f32 / dt;
     sim.tps = sim.tps * 0.95 + inst * 0.05;
     sim.refresh_selection();
+}
+
+/// `Last`: отдать мир потоку симуляции до следующего кадра.
+pub fn send_world(mut sim: ResMut<SimState>) {
+    if sim.paused {
+        return;
+    }
+    // Турбо: шагать, пока главный поток не попросит мир назад (не дольше 100 мс, например если
+    // окно свёрнуто и кадры не идут). Обычный режим: `ticks_per_frame` с бюджетом 14 мс, как раньше.
+    let (max_ticks, max_ms) = if sim.turbo { (u32::MAX, 100.0) } else { (sim.ticks_per_frame, 14.0) };
+    sim.send_to_worker(max_ticks, max_ms);
 }

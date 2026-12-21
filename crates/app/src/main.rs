@@ -35,7 +35,6 @@ fn main() {
             Update,
             (
                 camera::pick,
-                runner::step_sim,
                 brain::record,
                 render::update_cells,
                 render::update_field,
@@ -44,6 +43,8 @@ fn main() {
             )
                 .chain(),
         )
+        .add_systems(First, runner::take_world)
+        .add_systems(Last, runner::send_world)
         .add_systems(EguiPrimaryContextPass, ui::ui_system)
         .add_systems(Update, screenshots)
         .run();
