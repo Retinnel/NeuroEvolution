@@ -147,6 +147,44 @@ mod tests {
         }
     }
 
+    /// Сохранение версии 4 (без последних параметров `Params`) открывается с их умолчаниями.
+    #[test]
+    fn loads_version_4_save() {
+        let mut w = World::new(small(), 4);
+        for _ in 0..200 {
+            w.step();
+        }
+        let mut bytes = bincode::serialize(&w).unwrap();
+        let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
+        bytes.drain(end - params::V5_PARAMS_BYTES..end);
+        bytes[..4].copy_from_slice(&4u32.to_le_bytes());
+        let path = std::env::temp_dir().join("neurogame_test_v4.world");
+        std::fs::write(&path, bytes).unwrap();
+        let mut w2 = World::load(&path).unwrap();
+        assert_eq!(w2.version, world::SAVE_VERSION);
+        for _ in 0..50 {
+            w.step();
+            w2.step();
+        }
+        assert_eq!(w.alive_count, w2.alive_count);
+        assert_eq!(w.stats.births, w2.stats.births);
+    }
+
+    /// Сумма |весов| входов не превышает бюджет, даже если пластичность тянет веса вверх.
+    #[test]
+    fn synapses_stay_within_budget() {
+        let mut w = World::new(small(), 13);
+        for _ in 0..800 {
+            w.step();
+        }
+        // Синапсы, выросшие после нейронного прохода последнего тика, ещё не нормированы.
+        let tick = w.tick;
+        for c in w.cells.iter().filter(|c| c.alive && c.syn.iter().all(|s| s.born < tick)) {
+            let total: f32 = c.syn.iter().map(|s| s.w.abs()).sum();
+            assert!(total <= w.params.syn_budget * 1.001, "{total}");
+        }
+    }
+
     #[test]
     fn save_load_roundtrip() {
         let mut w = World::new(small(), 3);

@@ -6,7 +6,7 @@
 
 use std::f32::consts::PI;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, Read};
 use std::path::Path;
 
 use glam::Vec2;
@@ -17,12 +17,12 @@ use crate::cell::{Cell, CellRef, Synapse};
 use crate::field::{compute_light, Field, LightSpot, Vent};
 use crate::genome::*;
 use crate::grid::Grid;
-use crate::params::Params;
+use crate::params::{Params, V5_PARAMS_BYTES};
 use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 4;
+pub const SAVE_VERSION: u32 = 5;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -205,8 +205,25 @@ impl World {
     }
 
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        let f = BufReader::new(File::open(path)?);
-        let w: World = bincode::deserialize_from(f).map_err(io::Error::other)?;
+        let mut f = BufReader::new(File::open(path)?);
+        let mut head = [0u8; 4];
+        f.read_exact(&mut head)?;
+        let version = u32::from_le_bytes(head);
+        let mut w: World = if version == 4 {
+            // В версии 5 в конец `Params` добавились параметры, остальное не изменилось.
+            // `Params` идёт сразу за версией и имеет постоянную длину: вставляем умолчания.
+            let defaults = bincode::serialize(&Params::default()).map_err(io::Error::other)?;
+            let (old, new) = defaults.split_at(defaults.len() - V5_PARAMS_BYTES);
+            let mut params = vec![0u8; old.len()];
+            f.read_exact(&mut params)?;
+            bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(f))
+        } else {
+            bincode::deserialize_from((&head[..]).chain(f))
+        }
+        .map_err(io::Error::other)?;
+        if version == 4 {
+            w.version = SAVE_VERSION;
+        }
         if w.version != SAVE_VERSION {
             return Err(io::Error::other(format!("save version {} != {}", w.version, SAVE_VERSION)));
         }
@@ -534,7 +551,9 @@ impl World {
                     c.stim = s;
                     (s + 0.5 * input + bias).tanh()
                 }
-                CellType::Neuron | CellType::Motor | CellType::Mouth => (input + bias).tanh(),
+                // Долго возбуждённый нейрон устаёт, долго заторможенный — отдыхает и легче включается.
+                CellType::Neuron => (input + bias - p.fatigue * c.mean).tanh(),
+                CellType::Motor | CellType::Mouth => (input + bias).tanh(),
                 _ => (0.5 * input + bias).tanh() * 0.5,
             };
             c.act += c.kind.neural_tau() * (target - c.act);
@@ -545,6 +564,15 @@ impl World {
                     let pre = acts[s.pre.idx as usize];
                     let dw = pl[0] * (pl[1] * pre * post + pl[2] * pre + pl[3] * post + pl[4]);
                     s.w = (s.w + dw).clamp(-4.0, 4.0);
+                }
+            }
+            // Входы делят общий бюджет: усилился один — ослабли остальные. Без этого Хебб загонял
+            // все веса в предел, и нейроны, возбуждая друг друга, залипали на максимуме.
+            let total: f32 = c.syn.iter().map(|s| s.w.abs()).sum();
+            if total > p.syn_budget {
+                let k = p.syn_budget / total;
+                for s in c.syn.iter_mut() {
+                    s.w *= k;
                 }
             }
             c.trace += 0.1 * (post - c.trace);
@@ -843,10 +871,20 @@ impl World {
                 }
             }
         });
-        // Отсоединение при низкой адгезии.
+        // Отсоединение при низкой адгезии: не сразу и не бесплатно. Раньше это был дармовой способ
+        // размножаться одиночками, и на длинных прогонах он вытеснял многоклеточных.
         for i in 0..self.cells.len() {
             let c = &self.cells[i];
-            if c.alive && c.adhesion < 0.2 && !c.bonds.is_empty() {
+            if c.alive
+                && c.adhesion < 0.2
+                && !c.bonds.is_empty()
+                && c.energy > p.detach_cost
+                && hash01(tick ^ 0x5bd1_e995, i as u64) < p.detach_chance
+            {
+                let pos = c.pos;
+                self.cells[i].energy -= p.detach_cost;
+                self.nutrients.add(pos, p.detach_cost);
+                let c = &self.cells[i];
                 let bonds: Vec<usize> = c.bonds.iter().map(|b| b.idx as usize).collect();
                 for j in bonds {
                     self.unbond(i, j);

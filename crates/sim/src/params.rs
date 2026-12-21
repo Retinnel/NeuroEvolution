@@ -76,7 +76,22 @@ pub struct Params {
     /// Насколько дешевле базовый метаболизм у клетки, окружённой соседями по организму
     /// (0.4 — при `max_bonds` связях платит 60% `base_cost`): ткань теряет меньше энергии.
     pub tissue_saving: f32,
+
+    // Поля ниже добавлены в версии 5. Новые скалярные параметры дописывать только в конец:
+    // `World::load` вставляет их умолчания в старые сохранения (см. `V5_PARAMS_BYTES`).
+    /// Вероятность, что клетка с низкой адгезией оторвётся за один проход развития: рвётся тот,
+    /// кто «хочет» этого долго, а не при первом же колебании.
+    pub detach_chance: f32,
+    /// Энергия, которую клетка теряет при отрыве (уходит в среду). Не хватает — остаётся в ткани.
+    pub detach_cost: f32,
+    /// Предел суммы |весов| входов клетки: сверх него все входы ослабляются пропорционально.
+    pub syn_budget: f32,
+    /// Усталость нейрона: из входа вычитается `fatigue · средняя активность` (за ~200 тиков).
+    pub fatigue: f32,
 }
+
+/// Сколько байт в сохранении занимают параметры, появившиеся в версии 5 (4 × f32).
+pub const V5_PARAMS_BYTES: usize = 16;
 
 macro_rules! scalar_params {
     ($($name:ident),* $(,)?) => {
@@ -166,6 +181,10 @@ scalar_params!(
     vent_rate,
     vent_life,
     tissue_saving,
+    detach_chance,
+    detach_cost,
+    syn_budget,
+    fatigue,
 );
 
 impl Default for Params {
@@ -228,7 +247,12 @@ impl Default for Params {
             vent_rate: 3.0,
             vent_life: 12_000,
 
-            tissue_saving: 0.0,
+            tissue_saving: 0.4,
+
+            detach_chance: 0.05,
+            detach_cost: 0.3,
+            syn_budget: 3.0,
+            fatigue: 2.5,
         }
     }
 }

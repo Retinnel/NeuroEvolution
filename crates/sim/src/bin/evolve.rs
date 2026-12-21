@@ -163,6 +163,8 @@ struct Summary {
     tick: u64,
     cells: f32,
     cells_cv: f32,
+    /// Доля клеток, живущих в многоклеточных.
+    in_multi: f32,
     multicell: f32,
     mean_sz: f32,
     max_sz: f32,
@@ -186,6 +188,7 @@ fn summarize(seed: u64, w: &World) -> Summary {
         tick: w.tick,
         cells,
         cells_cv: var.sqrt() / cells.max(1.0),
+        in_multi: avg(&|s| s.multicell as f32 * s.mean_multi_size / s.cells.max(1) as f32),
         multicell: avg(&|s| s.multicell as f32),
         mean_sz: avg(&|s| s.mean_multi_size),
         max_sz: avg(&|s| s.max_size as f32),
@@ -205,11 +208,12 @@ fn print_summary(label: &str, rows: &[Summary]) {
         if label.is_empty() { String::new() } else { format!(" [{label}]") }
     );
     println!(
-        "{:>6} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6}",
+        "{:>6} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6}",
         "seed",
         "tick",
         "cells",
         "cellCV",
+        "inMul",
         "multi",
         "meansz",
         "maxsz",
@@ -222,11 +226,12 @@ fn print_summary(label: &str, rows: &[Summary]) {
     );
     let line = |name: String, s: &Summary| {
         println!(
-            "{:>6} {:>8} {:>7.0} {:>6.2} {:>6.0} {:>6.1} {:>6.0} {:>6.3} {:>6.1} {:>7.1} {:>7.1} {:>7.4} {:>6.1}",
+            "{:>6} {:>8} {:>7.0} {:>6.2} {:>6.3} {:>6.0} {:>6.1} {:>6.0} {:>6.3} {:>6.1} {:>7.1} {:>7.1} {:>7.4} {:>6.1}",
             name,
             s.tick,
             s.cells,
             s.cells_cv,
+            s.in_multi,
             s.multicell,
             s.mean_sz,
             s.max_sz,
@@ -249,6 +254,7 @@ fn print_summary(label: &str, rows: &[Summary]) {
             tick: rows[0].tick,
             cells: m(&|s| s.cells),
             cells_cv: m(&|s| s.cells_cv),
+            in_multi: m(&|s| s.in_multi),
             multicell: m(&|s| s.multicell),
             mean_sz: m(&|s| s.mean_sz),
             max_sz: m(&|s| s.max_sz),

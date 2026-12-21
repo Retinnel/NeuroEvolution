@@ -352,6 +352,15 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.nutrient_decay, 0.0..=0.005).logarithmic(true).text("распад пищи"));
         ui.add(egui::Slider::new(&mut p.tissue_saving, 0.0..=0.9).text("экономия ткани"))
             .on_hover_text("Насколько дешевле базовый метаболизм клетки, окружённой соседями по организму.");
+        ui.add(egui::Slider::new(&mut p.detach_cost, 0.0..=1.5).text("цена отрыва клетки"))
+            .on_hover_text("Сколько энергии теряет клетка, отрываясь от организма. 0 — рассыпаться можно бесплатно.");
+        ui.add(egui::Slider::new(&mut p.detach_chance, 0.005..=1.0).logarithmic(true).text("лёгкость отрыва"))
+            .on_hover_text("1 — клетка отрывается, как только захотела; меньше — должна хотеть этого долго.");
+        ui.separator();
+        ui.add(egui::Slider::new(&mut p.syn_budget, 0.5..=20.0).logarithmic(true).text("предел силы входов"))
+            .on_hover_text("Наибольшая сумма весов входящих синапсов клетки. Больше — нейроны легче залипают на максимуме.");
+        ui.add(egui::Slider::new(&mut p.fatigue, 0.0..=6.0).text("усталость нейронов"))
+            .on_hover_text("Насколько слабеет нейрон, который долго возбуждён.");
         ui.separator();
         ui.add(egui::Slider::new(&mut p.bite, 0.0..=1.0).text("сила укуса"));
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
