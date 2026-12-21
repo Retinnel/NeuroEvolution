@@ -261,6 +261,18 @@ pub fn draw_selection(sim: Res<SimState>, view: Res<ViewSettings>, time: Res<Tim
     let world = &sim.world;
     let ws = world.params.world_size;
     gizmos.rect_2d(Isometry2d::from_translation(Vec2::splat(ws * 0.5)), Vec2::splat(ws), Color::srgba(0.3, 0.4, 0.6, 0.35));
+    if view.show_field {
+        // Жерла: кольцо, которое пульсирует и тускнеет вместе с силой жерла.
+        let t = time.elapsed_secs();
+        for v in &world.vents {
+            let s = v.strength();
+            if s <= 0.0 {
+                continue;
+            }
+            let r = 10.0 + 3.0 * (t * 2.0 + v.pos.x * 0.01).sin();
+            gizmos.circle_2d(Isometry2d::from_translation(v.pos), r, Color::linear_rgba(0.6, 2.2, 1.2, 0.25 + 0.6 * s));
+        }
+    }
     let Some(sel) = &sim.selected else { return };
     let t = time.elapsed_secs();
     for &m in &sel.members {

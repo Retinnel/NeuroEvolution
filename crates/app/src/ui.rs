@@ -192,9 +192,16 @@ fn help_window(ctx: &egui::Context, st: &mut UiState) {
 
 // ------------------------------------------------------------------ статистика
 
-fn chart(ui: &mut egui::Ui, title: &str, series: &[(&str, Color32, Vec<f32>)], joint: bool, height: f32) {
+fn chart(
+    ui: &mut egui::Ui,
+    title: &str,
+    series: &[(&str, Color32, Vec<f32>)],
+    joint: bool,
+    height: f32,
+) -> egui::Response {
     let width = ui.available_width().max(100.0);
     let (resp, painter) = ui.allocate_painter(vec2(width, height), Sense::hover());
+    let out = resp.clone();
     let r = resp.rect;
     painter.rect_filled(r, 3.0, Color32::from_rgb(12, 14, 20));
     let joint_max = series.iter().flat_map(|s| s.2.iter()).fold(1e-6f32, |a, &b| a.max(b));
@@ -226,7 +233,7 @@ fn chart(ui: &mut egui::Ui, title: &str, series: &[(&str, Color32, Vec<f32>)], j
                 ui.label(egui::RichText::new(fmt(name, last)).small().color(*color));
             }
         });
-        return;
+        return out;
     }
     let mut x = r.right() - 5.0;
     for (name, color, data) in series.iter().rev() {
@@ -237,6 +244,7 @@ fn chart(ui: &mut egui::Ui, title: &str, series: &[(&str, Color32, Vec<f32>)], j
         painter.galley(pos2(x, r.top() + 2.0), galley, *color);
         x -= 8.0;
     }
+    out
 }
 
 fn stats_window(ctx: &egui::Context, sim: &SimState, st: &mut UiState) {
@@ -286,6 +294,21 @@ fn stats_window(ctx: &egui::Context, sim: &SimState, st: &mut UiState) {
         );
         chart(
             ui,
+            "Мозг: организмы с дугой сенсор → мотор/рот",
+            &[
+                ("любая дуга", Color32::from_rgb(120, 200, 255), col(&|s| s.arc_orgs as f32)),
+                ("через нейрон", Color32::from_rgb(255, 120, 200), col(&|s| s.arc_neuron_orgs as f32)),
+                ("нейронов у лучшего", Color32::from_rgb(255, 230, 120), col(&|s| s.arc_max_neurons as f32)),
+            ],
+            false,
+            70.0,
+        )
+        .on_hover_text(
+            "Дуга — путь по синапсам (|w| ≥ 0.1) внутри организма от сенсора до мотора или рта.\n\
+             «Через нейрон» — путь проходит хотя бы через один интернейрон: это и есть зачаток мозга.",
+        );
+        chart(
+            ui,
             "Поколения",
             &[
                 ("макс.", Color32::from_rgb(255, 120, 120), col(&|s| s.max_generation as f32)),
@@ -296,8 +319,8 @@ fn stats_window(ctx: &egui::Context, sim: &SimState, st: &mut UiState) {
         );
         let s = &sim.world.stats;
         ui.label(format!(
-            "Рождений {} · смертей {} · спор {} · синапсов выросло {} / обрезано {}",
-            s.births, s.deaths, s.spores, s.syn_grown, s.syn_pruned
+            "Рождений {} · смертей {} · спор {} · распадов {} · синапсов выросло {} / обрезано {}",
+            s.births, s.deaths, s.spores, s.fragments, s.syn_grown, s.syn_pruned
         ));
     });
     st.show_stats = open;
@@ -317,6 +340,13 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.day_length, 500.0..=30_000.0).logarithmic(true).text("длина суток"));
         ui.add(egui::Slider::new(&mut p.spot_speed, 0.0..=10.0).text("дрейф солнечных пятен"));
         ui.add(egui::Slider::new(&mut p.nutrient_regen, 0.0..=0.005).text("прирост пищи"));
+        ui.add(egui::Slider::new(&mut p.vents, 0..=40).text("жерла (источники пищи)"))
+            .on_hover_text("Точечные источники пищи: живут ограниченное время, потом появляются в другом месте.\nВокруг них градиент — пищевые сенсоры могут его найти.");
+        ui.add(egui::Slider::new(&mut p.vent_rate, 0.0..=10.0).text("мощность жерла"));
+        ui.add(egui::Slider::new(&mut p.vent_life, 1000..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
+        ui.add(egui::Slider::new(&mut p.nutrient_decay, 0.0..=0.005).logarithmic(true).text("распад пищи"));
+        ui.add(egui::Slider::new(&mut p.tissue_saving, 0.0..=0.9).text("экономия ткани"))
+            .on_hover_text("Насколько дешевле базовый метаболизм клетки, окружённой соседями по организму.");
         ui.separator();
         ui.add(egui::Slider::new(&mut p.bite, 0.0..=1.0).text("сила укуса"));
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
