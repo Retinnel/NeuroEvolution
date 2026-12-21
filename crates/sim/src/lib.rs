@@ -1,0 +1,87 @@
+//! Ядро симуляции NeuroGame. Не зависит от Bevy: можно гонять headless (`cargo run -p sim --bin evolve`).
+
+pub mod cell;
+pub mod field;
+pub mod genome;
+pub mod grid;
+pub mod params;
+pub mod rng;
+pub mod stats;
+pub mod world;
+
+pub use cell::{Cell, CellRef, Synapse};
+pub use genome::{CellType, Genome, NUM_TYPES};
+pub use params::Params;
+pub use world::World;
+
+use glam::Vec2;
+pub use glam;
+
+/// Кратчайший вектор между точками на торе.
+#[inline]
+pub fn wrap_delta(d: Vec2, world: f32) -> Vec2 {
+    d - world * (d / world).round()
+}
+
+#[inline]
+pub fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn small() -> Params {
+        Params { world_size: 600.0, initial_cells: 200, min_cells: 50, max_cells: 3000, ..Default::default() }
+    }
+
+    #[test]
+    fn runs_and_stays_consistent() {
+        let mut w = World::new(small(), 7);
+        for _ in 0..1500 {
+            w.step();
+        }
+        let alive = w.cells.iter().filter(|c| c.alive).count();
+        assert_eq!(alive, w.alive_count);
+        for (i, c) in w.cells.iter().enumerate() {
+            if !c.alive {
+                continue;
+            }
+            assert!(c.pos.is_finite() && c.energy.is_finite() && c.act.is_finite());
+            for b in &c.bonds {
+                let o = &w.cells[b.idx as usize];
+                assert!(o.alive, "bond to dead cell");
+                assert!(o.bonds.iter().any(|x| x.idx as usize == i), "asymmetric bond");
+            }
+        }
+        // Счётчики ссылок на геномы сходятся.
+        let mut refs = vec![0u32; w.genomes.len()];
+        for c in w.cells.iter().filter(|c| c.alive) {
+            refs[c.genome as usize] += 1;
+        }
+        for (gi, slot) in w.genomes.iter().enumerate() {
+            match slot {
+                Some(s) => assert_eq!(s.refs, refs[gi]),
+                None => assert_eq!(refs[gi], 0),
+            }
+        }
+    }
+
+    #[test]
+    fn save_load_roundtrip() {
+        let mut w = World::new(small(), 3);
+        for _ in 0..200 {
+            w.step();
+        }
+        let path = std::env::temp_dir().join("neurogame_test.world");
+        w.save(&path).unwrap();
+        let mut w2 = World::load(&path).unwrap();
+        for _ in 0..50 {
+            w.step();
+            w2.step();
+        }
+        assert_eq!(w.alive_count, w2.alive_count);
+        assert_eq!(w.tick, w2.tick);
+    }
+}
