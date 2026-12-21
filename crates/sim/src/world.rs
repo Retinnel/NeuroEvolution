@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 3;
+pub const SAVE_VERSION: u32 = 4;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -681,6 +681,10 @@ impl World {
         if self.cells[j].kind == CellType::Armor {
             amt *= 1.0 - p.armor_protection;
         }
+        // Крупный организм труднее прокусить: одиночка получает укус целиком,
+        // организм из 10 клеток (при size_protection = 1) — втрое слабее, из 100 — в 5.6 раза.
+        let size = self.cells[j].org_size.max(1) as f32;
+        amt /= 1.0 + p.size_protection * size.ln();
         amt = amt.min(self.cells[j].energy.max(0.0));
         if amt <= 0.0 {
             return;

@@ -36,6 +36,8 @@ pub struct Params {
     pub bite: f32,
     pub bite_efficiency: f32,
     pub armor_protection: f32,
+    /// Защита от укусов по размеру организма-жертвы: укус делится на `1 + size_protection·ln(размер)`.
+    pub size_protection: f32,
     pub share_rate: f32,
     pub body_value: f32,
 
@@ -139,6 +141,7 @@ scalar_params!(
     bite,
     bite_efficiency,
     armor_protection,
+    size_protection,
     share_rate,
     body_value,
     divide_energy,
@@ -196,6 +199,7 @@ impl Default for Params {
             bite: 0.25,
             bite_efficiency: 0.8,
             armor_protection: 0.85,
+            size_protection: 1.0,
             share_rate: 0.08,
             body_value: 0.3,
 

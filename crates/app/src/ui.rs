@@ -350,6 +350,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.separator();
         ui.add(egui::Slider::new(&mut p.bite, 0.0..=1.0).text("сила укуса"));
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
+        ui.add(egui::Slider::new(&mut p.size_protection, 0.0..=4.0).text("защита размером"))
+            .on_hover_text("Чем крупнее организм, тем слабее укус по его клеткам: укус / (1 + k·ln(размер)).\nОдиночки — лёгкая добыча.");
         ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=3.0).text("сила моторов"));
         ui.add(egui::Slider::new(&mut p.share_rate, 0.0..=0.3).text("обмен энергией"));
         ui.add(egui::Slider::new(&mut p.synapse_cost, 0.0..=0.003).text("цена синапса"));
