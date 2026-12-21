@@ -63,6 +63,90 @@ pub struct Params {
     pub spot_speed: f32,
 }
 
+macro_rules! scalar_params {
+    ($($name:ident),* $(,)?) => {
+        impl Params {
+            /// Имена параметров, которые можно задать через `set` (кроме массива `type_cost`).
+            pub const NAMES: &[&str] = &[$(stringify!($name)),*];
+
+            /// Установить параметр по имени из строки: `set("light_gain", "0.05")`.
+            /// `type_cost.N` задаёт цену типа клетки с индексом N.
+            pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+                if let Some(k) = key.strip_prefix("type_cost.") {
+                    let i: usize = k.parse().map_err(|_| format!("плохой индекс в {key}"))?;
+                    let slot = self.type_cost.get_mut(i).ok_or_else(|| format!("нет {key}"))?;
+                    *slot = value.parse().map_err(|_| format!("{key}: не число: {value}"))?;
+                    return Ok(());
+                }
+                match key {
+                    $(stringify!($name) => {
+                        self.$name = value.parse().map_err(|_| format!("{key}: не число: {value}"))?;
+                        Ok(())
+                    })*
+                    _ => Err(format!("нет параметра {key}")),
+                }
+            }
+
+            /// Значение параметра строкой (для отчётов).
+            pub fn get(&self, key: &str) -> Option<String> {
+                if let Some(k) = key.strip_prefix("type_cost.") {
+                    return k.parse::<usize>().ok().and_then(|i| self.type_cost.get(i)).map(|v| v.to_string());
+                }
+                match key {
+                    $(stringify!($name) => Some(self.$name.to_string()),)*
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+scalar_params!(
+    world_size,
+    max_cells,
+    min_cells,
+    initial_cells,
+    repulsion,
+    bond_stiffness,
+    bond_break_stretch,
+    inertia,
+    mobility,
+    max_speed,
+    motor_force,
+    brownian,
+    max_bonds,
+    max_energy,
+    base_cost,
+    motor_act_cost,
+    synapse_cost,
+    light_gain,
+    light_cap_per_cell,
+    absorb_rate,
+    mouth_absorb_rate,
+    bite,
+    bite_efficiency,
+    armor_protection,
+    share_rate,
+    body_value,
+    divide_energy,
+    divide_cost,
+    divide_cooldown,
+    differentiation_age,
+    max_age,
+    grn_interval,
+    struct_interval,
+    sensor_range,
+    field_res,
+    nutrient_regen,
+    nutrient_cap,
+    nutrient_diffusion,
+    light_base,
+    light_spots,
+    day_length,
+    night_light,
+    spot_speed,
+);
+
 impl Default for Params {
     fn default() -> Self {
         Self {

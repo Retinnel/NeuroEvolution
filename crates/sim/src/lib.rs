@@ -1,5 +1,6 @@
 //! Ядро симуляции NeuroGame. Не зависит от Bevy: можно гонять headless (`cargo run -p sim --bin evolve`).
 
+pub mod analysis;
 pub mod cell;
 pub mod field;
 pub mod genome;

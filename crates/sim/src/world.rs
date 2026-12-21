@@ -1076,6 +1076,53 @@ impl World {
             gen_sum += g.g.generation as u64;
         }
         s.mean_generation = if s.genomes > 0 { gen_sum as f32 / s.genomes as f32 } else { 0.0 };
+        self.arc_stats(&mut s);
+        s.energy_cells = self.cells.iter().filter(|c| c.alive).map(|c| c.energy).sum();
+        s.energy_total = self.total_energy() as f32;
         self.stats.push(s);
+    }
+
+    fn arc_stats(&self, s: &mut Sample) {
+        let n = self.cells.len();
+        let arcs = crate::analysis::arcs(self, crate::analysis::ARC_MIN_W);
+        // Флаги по корню организма: 1 — есть дуга, 2 — есть дуга через нейрон.
+        let mut flags = vec![0u8; n];
+        let mut fluct = 0.0f64;
+        let mut fluct_n = 0u32;
+        for i in 0..n {
+            let c = &self.cells[i];
+            if !c.alive {
+                continue;
+            }
+            if arcs.effector_reached(self, i) {
+                flags[c.organism as usize] |= 1;
+                if c.kind == CellType::Motor {
+                    fluct += (c.trace - c.mean).abs() as f64;
+                    fluct_n += 1;
+                }
+            }
+            if arcs.effector_via_neuron(self, i) {
+                flags[c.organism as usize] |= 2;
+            }
+        }
+        let mut neurons = vec![0u32; n];
+        for c in self.cells.iter().filter(|c| c.alive && c.kind == CellType::Neuron) {
+            neurons[c.organism as usize] += 1;
+        }
+        for (i, c) in self.cells.iter().enumerate() {
+            if !c.alive || c.organism as usize != i {
+                continue;
+            }
+            let f = flags[i];
+            if f & 1 != 0 {
+                s.arc_orgs += 1;
+            }
+            if f & 2 != 0 {
+                s.arc_neuron_orgs += 1;
+                s.arc_max_size = s.arc_max_size.max(c.org_size);
+                s.arc_max_neurons = s.arc_max_neurons.max(neurons[i]);
+            }
+        }
+        s.arc_motor_fluct = if fluct_n > 0 { (fluct / fluct_n as f64) as f32 } else { 0.0 };
     }
 }
