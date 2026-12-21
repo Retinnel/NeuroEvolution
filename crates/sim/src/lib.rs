@@ -14,8 +14,8 @@ pub use genome::{CellType, Genome, NUM_TYPES};
 pub use params::Params;
 pub use world::World;
 
-use glam::Vec2;
 pub use glam;
+use glam::Vec2;
 
 /// Кратчайший вектор между точками на торе.
 #[inline]
@@ -65,6 +65,57 @@ mod tests {
                 Some(s) => assert_eq!(s.refs, refs[gi]),
                 None => assert_eq!(refs[gi], 0),
             }
+        }
+    }
+
+    /// Один seed — один мир: rayon не должен вносить недетерминизм. На этом держатся
+    /// воспроизводимость экспериментов и сравнение параметров.
+    #[test]
+    fn same_seed_same_world() {
+        let mut a = World::new(small(), 11);
+        let mut b = World::new(small(), 11);
+        for _ in 0..800 {
+            a.step();
+            b.step();
+        }
+        assert_eq!(a.alive_count, b.alive_count);
+        assert_eq!(a.cells.len(), b.cells.len());
+        for (x, y) in a.cells.iter().zip(&b.cells) {
+            assert_eq!(x.alive, y.alive);
+            if x.alive {
+                assert_eq!(x.pos, y.pos);
+                assert_eq!(x.energy.to_bits(), y.energy.to_bits());
+                assert_eq!(x.act.to_bits(), y.act.to_bits());
+                assert_eq!(x.syn.len(), y.syn.len());
+            }
+        }
+    }
+
+    /// Энергия мира меняется только через потоки из журнала (`EnergyLedger`).
+    #[test]
+    fn energy_is_accounted() {
+        let mut w = World::new(small(), 5);
+        let e0 = w.total_energy();
+        let n0 = w.stats.energy.net();
+        for _ in 0..1500 {
+            w.step();
+        }
+        let actual = w.total_energy() - e0;
+        let expected = w.stats.energy.net() - n0;
+        let scale = e0.abs().max(1.0);
+        assert!(
+            (actual - expected).abs() / scale < 1e-3,
+            "изменение энергии {actual:.4} != журнал {expected:.4} ({:?})",
+            w.stats.energy
+        );
+    }
+
+    #[test]
+    fn nutrients_never_negative() {
+        let mut w = World::new(small(), 9);
+        for _ in 0..1500 {
+            w.step();
+            assert!(w.nutrients.data.iter().all(|&v| v >= -1e-6), "tick {}", w.tick);
         }
     }
 

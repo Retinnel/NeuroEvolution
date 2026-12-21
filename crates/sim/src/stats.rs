@@ -19,6 +19,36 @@ pub struct Sample {
     pub neural_fraction: f32,
 }
 
+/// Журнал энергии мира с начала симуляции. Энергия мира = энергия живых клеток + питательные
+/// вещества; она меняется только через эти потоки, всё остальное (укусы, всасывание, перетекание
+/// по связям, диффузия) её лишь перекладывает. Тест `energy_is_accounted` проверяет это равенство.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EnergyLedger {
+    /// Фотосинтез.
+    pub photo_in: f64,
+    /// Самовосстановление питательных веществ.
+    pub regen_in: f64,
+    /// Самозарождение случайных клеток.
+    pub spawn_in: f64,
+    /// Смерть: `body_value` трупа минус списанный отрицательный остаток энергии.
+    pub death_in: f64,
+    /// Метаболизм: базовая цена, цена типа, синапсов и работы моторов.
+    pub metabolism_out: f64,
+    /// Цена деления.
+    pub divide_out: f64,
+    /// Доход сверх `max_energy`, который клетка не смогла удержать.
+    pub overflow_out: f64,
+}
+
+impl EnergyLedger {
+    pub fn net(&self) -> f64 {
+        self.photo_in + self.regen_in + self.spawn_in + self.death_in
+            - self.metabolism_out
+            - self.divide_out
+            - self.overflow_out
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stats {
     pub samples: Vec<Sample>,
@@ -29,11 +59,21 @@ pub struct Stats {
     pub spores: u64,
     pub syn_grown: u64,
     pub syn_pruned: u64,
+    pub energy: EnergyLedger,
 }
 
 impl Default for Stats {
     fn default() -> Self {
-        Self { samples: Vec::new(), stride: 1, births: 0, deaths: 0, spores: 0, syn_grown: 0, syn_pruned: 0 }
+        Self {
+            samples: Vec::new(),
+            stride: 1,
+            births: 0,
+            deaths: 0,
+            spores: 0,
+            syn_grown: 0,
+            syn_pruned: 0,
+            energy: EnergyLedger::default(),
+        }
     }
 }
 

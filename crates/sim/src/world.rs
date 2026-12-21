@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 1;
+pub const SAVE_VERSION: u32 = 2;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -88,8 +88,21 @@ struct PhysOut {
     bond: Option<u32>,
 }
 
+#[derive(Default, Clone, Copy)]
+struct EnergyFlow {
+    ni: u32,
+    got: f32,
+    photo: f32,
+    cost: f32,
+    overflow: f32,
+}
+
 fn incoming_cap(kind: CellType, g: &Genome) -> usize {
     if kind == CellType::Neuron { g.max_synapses as usize } else { 8 }
+}
+
+fn absorb_rate(kind: CellType, p: &Params) -> f32 {
+    if kind == CellType::Mouth { p.mouth_absorb_rate } else { p.absorb_rate }
 }
 
 impl World {
@@ -147,6 +160,13 @@ impl World {
             .filter(|(_, c)| c.alive && c.organism == org)
             .map(|(i, _)| i as u32)
             .collect()
+    }
+
+    /// Вся энергия мира: живые клетки + питательные вещества.
+    pub fn total_energy(&self) -> f64 {
+        let cells: f64 = self.cells.iter().filter(|c| c.alive).map(|c| c.energy as f64).sum();
+        let nutrients: f64 = self.nutrients.data.iter().map(|&v| v as f64).sum();
+        cells + nutrients
     }
 
     pub fn nearest_cell(&self, p: Vec2, max_dist: f32) -> Option<u32> {
@@ -247,6 +267,7 @@ impl World {
         let dir = Vec2::from_angle(self.rng.range(0.0, 2.0 * PI));
         let kind = if self.rng.chance(0.6) { CellType::Photo } else { CellType::Stem };
         let max_age = self.random_max_age();
+        self.stats.energy.spawn_in += 1.0;
         self.alloc_cell(Cell {
             genome: gi,
             pos,
@@ -268,6 +289,9 @@ impl World {
         }
         c.alive = false;
         let energy = c.energy.max(0.0) + body;
+        // Тело возвращается в среду плюс `body_value` «из ничего»; отрицательный остаток энергии
+        // клетки при этом списывается.
+        self.stats.energy.death_in += (energy - c.energy) as f64;
         let pos = c.pos;
         let gi = c.genome;
         let bonds = std::mem::take(&mut c.bonds);
@@ -321,6 +345,11 @@ impl World {
         let world = self.params.world_size;
         let divide_cost = self.params.divide_cost;
         let c = &self.cells[i];
+        // Внутренней клетке со всеми занятыми связями дочь не к чему прикрепить: без этой проверки
+        // она рождалась несвязанным клоном (размножение без мутации в обход спор) прямо в толще ткани.
+        if c.want_spore <= 0.5 && c.bonds.len() >= self.params.max_bonds {
+            return;
+        }
         let dirv = Vec2::from_angle(c.div_angle).rotate(c.out_dir);
         let r = c.radius();
         let e_child = (c.energy - divide_cost) * 0.5;
@@ -336,6 +365,7 @@ impl World {
             m.energy = e_child;
             m.last_division = m.age;
         }
+        self.stats.energy.divide_out += divide_cost as f64;
         if spore {
             let id = self.next_id();
             let g = self.genomes[gi as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
@@ -647,53 +677,68 @@ impl World {
         }
         self.cells[j].energy -= amt;
         let pos = self.cells[j].pos;
-        self.nutrients.add(pos, amt * (1.0 - p.bite_efficiency));
         let m = &mut self.cells[i];
-        m.energy += amt * p.bite_efficiency;
+        let gained = amt * p.bite_efficiency;
+        // Сверх `max_energy` рот не удержит: излишек проливается в среду вместе с потерями укуса.
+        let kept = gained.min((p.max_energy - m.energy).max(0.0));
+        m.energy += kept;
         m.last_bite_tick = self.tick;
+        self.nutrients.add(pos, amt - kept);
     }
 
     fn energy_pass(&mut self, p: &Params) {
         let ln = self.light.n;
+        let nn = self.nutrients.n;
         let mut photo = vec![0u16; ln * ln];
+        // Суммарный «аппетит» клеток в каждой ячейке питательных веществ: если клеток много,
+        // ячейка делится между ними пропорционально, а не уходит в минус.
+        let mut demand = vec![0f32; nn * nn];
         for c in &self.cells {
-            if c.alive && c.kind == CellType::Photo {
+            if !c.alive {
+                continue;
+            }
+            if c.kind == CellType::Photo {
                 photo[self.light.index(c.pos)] += 1;
             }
+            demand[self.nutrients.index(c.pos)] += absorb_rate(c.kind, p);
         }
         // Параллельно: доход/расход; поглощение из сетки считается по снимку и вычитается потом.
-        let absorbed: Vec<(u32, f32)> = {
+        let flows: Vec<EnergyFlow> = {
             let World { cells, light, nutrients, .. } = self;
             let (light, nutrients) = (&*light, &*nutrients);
             cells
                 .par_iter_mut()
                 .map(|c| {
                     if !c.alive {
-                        return (u32::MAX, 0.0);
+                        return EnergyFlow { ni: u32::MAX, ..Default::default() };
                     }
                     let mut cost =
                         p.base_cost + p.type_cost[c.kind as usize] + p.synapse_cost * c.syn.len() as f32;
                     if c.kind == CellType::Motor {
                         cost += p.motor_act_cost * c.act.abs();
                     }
-                    let mut gain = 0.0;
+                    let mut photo_gain = 0.0;
                     if c.kind == CellType::Photo {
                         let n = photo[light.index(c.pos)].max(1) as f32;
-                        gain += light.sample(c.pos) * p.light_gain * (p.light_cap_per_cell / n).min(1.0);
+                        photo_gain = light.sample(c.pos) * p.light_gain * (p.light_cap_per_cell / n).min(1.0);
                     }
-                    let rate = if c.kind == CellType::Mouth { p.mouth_absorb_rate } else { p.absorb_rate };
                     let ni = nutrients.index(c.pos);
-                    let got = nutrients.data[ni].max(0.0) * rate;
-                    gain += got;
-                    c.energy = (c.energy + gain - cost).min(p.max_energy);
+                    let share = absorb_rate(c.kind, p) / demand[ni].max(1.0);
+                    let got = nutrients.data[ni].max(0.0) * share;
+                    let raw = c.energy + photo_gain + got - cost;
+                    c.energy = raw.min(p.max_energy);
                     c.age += 1;
-                    (ni as u32, got)
+                    EnergyFlow { ni: ni as u32, got, photo: photo_gain, cost, overflow: raw - c.energy }
                 })
                 .collect()
         };
-        for (ni, got) in absorbed {
-            if ni != u32::MAX {
-                self.nutrients.data[ni as usize] -= got;
+        let led = &mut self.stats.energy;
+        for f in flows {
+            if f.ni != u32::MAX {
+                self.nutrients.data[f.ni as usize] -= f.got;
+                led.photo_in += f.photo as f64;
+                led.metabolism_out += f.cost as f64;
+                led.overflow_out += f.overflow as f64;
             }
         }
         // Перетекание энергии по связям (консервативно).
@@ -748,7 +793,9 @@ impl World {
                 out
             })
             .collect();
-        self.cells.par_iter_mut().zip(outs.par_iter()).for_each(|(c, o)| {
+        let World { cells, genomes, .. } = self;
+        let genomes = &*genomes;
+        cells.par_iter_mut().zip(outs.par_iter()).for_each(|(c, o)| {
             if !c.alive {
                 return;
             }
@@ -770,6 +817,13 @@ impl World {
                     .fold((0, f32::MIN), |acc, (k, &v)| if v > acc.1 { (k, v) } else { acc });
                 if best != c.kind as usize && bv > logits[c.kind as usize] + 0.3 {
                     c.kind = CellType::from_index(best);
+                    // Нейрон, ставший другим типом, мог набрать входов больше лимита нового типа:
+                    // оставляем самые сильные.
+                    let cap = incoming_cap(c.kind, &genomes[c.genome as usize].as_ref().unwrap().g);
+                    if c.syn.len() > cap {
+                        c.syn.sort_by(|a, b| b.w.abs().total_cmp(&a.w.abs()));
+                        c.syn.truncate(cap);
+                    }
                 }
             }
         });
@@ -919,11 +973,14 @@ impl World {
     }
 
     fn environment_pass(&mut self, p: &Params) {
+        let mut regen = 0u64;
         for v in self.nutrients.data.iter_mut() {
             if *v < p.nutrient_cap {
                 *v += p.nutrient_regen;
+                regen += 1;
             }
         }
+        self.stats.energy.regen_in += regen as f64 * p.nutrient_regen as f64;
         if self.tick % 5 == 0 {
             self.nutrients.diffuse(p.nutrient_diffusion);
         }
