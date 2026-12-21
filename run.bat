@@ -64,7 +64,7 @@ goto done
 echo Эволюция идёт в этом окне, мир сохраняется каждые 50 000 тиков.
 echo Остановить: Ctrl+C. Потом открыть результат пунктом 5.
 if exist saves\long.world goto evolve_continue
-cargo run --release -p sim --bin evolve -- --ticks 1000000 --report 10000 --save saves\long.world
+cargo run --release -p sim --bin evolve -- --seed random --ticks 1000000 --report 10000 --save saves\long.world
 goto done
 :evolve_continue
 echo Продолжаю saves\long.world

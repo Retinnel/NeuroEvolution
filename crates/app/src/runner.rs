@@ -37,6 +37,8 @@ pub struct SimState {
     pub follow: bool,
     pub autosave_every: u64,
     pub message: Option<(String, Instant)>,
+    /// Seed только что созданного мира: интерфейс забирает его и показывает в поле.
+    pub created_seed: Option<u64>,
     worker: SimWorker,
 }
 
@@ -89,15 +91,17 @@ impl SimWorker {
 
 impl SimState {
     pub fn new(load: Option<String>) -> Self {
-        let world = load
+        let seed = sim::rng::random_seed();
+        let loaded = load
             .and_then(|p| match World::load(&p) {
                 Ok(w) => Some(w),
                 Err(e) => {
                     eprintln!("Не удалось загрузить {p}: {e}");
                     None
                 }
-            })
-            .unwrap_or_else(|| World::new(Params::default(), seed_from_time()));
+            });
+        let created_seed = if loaded.is_none() { Some(seed) } else { None };
+        let world = loaded.unwrap_or_else(|| World::new(Params::default(), seed));
         Self {
             world,
             paused: false,
@@ -109,6 +113,7 @@ impl SimState {
             follow: false,
             autosave_every: 50_000,
             message: None,
+            created_seed,
             worker: SimWorker::spawn(),
         }
     }
@@ -145,6 +150,7 @@ impl SimState {
         let params = self.world.params.clone();
         self.world = World::new(params, seed);
         self.selected = None;
+        self.created_seed = Some(seed);
         self.notify(format!("Новый мир, seed {seed}"));
     }
 
@@ -245,10 +251,6 @@ impl SimState {
             }
         }
     }
-}
-
-fn seed_from_time() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1)
 }
 
 /// `First`: вернуть мир из потока симуляции, обновить счётчики, автосейв и выбор.

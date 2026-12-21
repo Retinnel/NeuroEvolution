@@ -119,11 +119,16 @@ fn control_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, vie
             }
         });
         ui.horizontal(|ui| {
+            if let Some(seed) = sim.created_seed.take() {
+                st.seed = seed;
+            }
+            if ui.button("🌱 Новый мир").on_hover_text("Каждый раз со случайным seed").clicked() {
+                sim.new_world(sim::rng::random_seed());
+            }
             ui.label("seed");
             ui.add(egui::DragValue::new(&mut st.seed));
-            if ui.button("🌱 Новый мир").clicked() {
-                let seed = st.seed;
-                sim.new_world(seed);
+            if ui.button("Повторить").on_hover_text("Начать заново мир с этим seed").clicked() {
+                sim.new_world(st.seed);
             }
         });
         ui.separator();

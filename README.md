@@ -35,7 +35,7 @@ cargo run --release -p neurogame -- saves/quick.world
 Headless-эволюция без графики (быстрее всего; удобно оставить на ночь):
 
 ```powershell
-cargo run --release -p sim --bin evolve -- --ticks 1000000 --save saves/long.world
+cargo run --release -p sim --bin evolve -- --seed random --ticks 1000000 --save saves/long.world
 ```
 
 Продолжить: `--load saves/long.world --save saves/long.world`. Потом открыть этот файл в игре.

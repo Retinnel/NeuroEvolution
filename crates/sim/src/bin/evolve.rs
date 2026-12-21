@@ -7,6 +7,7 @@
 //! cargo run -p sim --release --bin evolve -- --seeds 1..4 --ticks 100000 --set light_gain=0.05 \
 //!     --set type_cost.1=0.003 --label brighter --csv runs/exp.csv
 //!
+//! `--seed random` — случайный мир (номер печатается, чтобы его можно было повторить).
 //! `--save` для нескольких seed'ов: `{seed}` в пути заменяется на номер (иначе добавляется `.seedN`).
 //! `--params` — список параметров и значений по умолчанию.
 
@@ -69,7 +70,12 @@ fn parse_args() -> Args {
                 std::process::exit(0);
             }
             "--ticks" => a.ticks = val().parse().expect("--ticks"),
-            "--seed" => a.seeds = vec![val().parse().expect("--seed")],
+            "--seed" => {
+                let v = val();
+                let seed = if v == "random" { sim::rng::random_seed() } else { v.parse().expect("--seed") };
+                println!("seed {seed}");
+                a.seeds = vec![seed];
+            }
             "--seeds" => a.seeds = parse_seeds(&val()),
             "--report" => a.report = val().parse().expect("--report"),
             "--save" => a.save = Some(val()),

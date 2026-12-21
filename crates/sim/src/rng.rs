@@ -61,3 +61,9 @@ pub fn hash01(a: u64, b: u64) -> f32 {
 pub fn hash_signed(a: u64, b: u64) -> f32 {
     hash01(a, b) * 2.0 - 1.0
 }
+
+/// Случайный seed до миллиона: его легко записать и повторить.
+pub fn random_seed() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64);
+    mix64(t.unwrap_or(1)) % 1_000_000
+}
