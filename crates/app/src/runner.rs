@@ -146,8 +146,10 @@ impl SimState {
         self.message = Some((s.into(), Instant::now()));
     }
 
-    pub fn new_world(&mut self, seed: u64) {
-        let params = self.world.params.clone();
+    /// `keep_laws` — с законами и размером открытого мира, иначе с умолчаниями: мир из старого
+    /// сохранения живёт по прежним законам и не должен незаметно передать их новому.
+    pub fn new_world(&mut self, seed: u64, keep_laws: bool) {
+        let params = if keep_laws { self.world.params.clone() } else { Params::default() };
         self.world = World::new(params, seed);
         self.selected = None;
         self.created_seed = Some(seed);

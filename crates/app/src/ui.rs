@@ -21,6 +21,7 @@ pub struct UiState {
     pub show_help: bool,
     pub circle_layout: bool,
     pub seed: u64,
+    pub keep_laws: bool,
     raster: Option<egui::TextureHandle>,
     raster_version: u64,
 }
@@ -33,6 +34,7 @@ impl Default for UiState {
             show_help: false,
             circle_layout: false,
             seed: 42,
+            keep_laws: false,
             raster: None,
             raster_version: u64::MAX,
         }
@@ -123,14 +125,16 @@ fn control_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, vie
                 st.seed = seed;
             }
             if ui.button("🌱 Новый мир").on_hover_text("Каждый раз со случайным seed").clicked() {
-                sim.new_world(sim::rng::random_seed());
+                sim.new_world(sim::rng::random_seed(), st.keep_laws);
             }
             ui.label("seed");
             ui.add(egui::DragValue::new(&mut st.seed));
             if ui.button("Повторить").on_hover_text("Начать заново мир с этим seed").clicked() {
-                sim.new_world(st.seed);
+                sim.new_world(st.seed, true);
             }
         });
+        ui.checkbox(&mut st.keep_laws, "новый мир — с законами этого")
+            .on_hover_text("Без галочки новый мир получает законы и размер карты по умолчанию.");
         ui.separator();
         egui::ComboBox::from_label("Окраска").selected_text(view.color_mode.name()).show_ui(ui, |ui| {
             for m in ColorMode::ALL {
