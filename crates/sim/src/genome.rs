@@ -138,14 +138,20 @@ impl Genome {
                 *w = rng.normal() * 0.6;
             }
         }
+        // Врождённый рефлекс предков: сенсор тянет к еде и включает соседний мотор. Без него в половине
+        // случаев глаз уводил бы от еды, и первые зрячие тела вымирали, не успев ничему научиться.
+        syn_init[CellType::Sensor as usize][CellType::Motor as usize] += 1.5;
         let mut bias = [0.0; NUM_TYPES];
         for b in bias.iter_mut() {
             *b = rng.normal() * 0.3;
         }
+        // Холостой ход: без сигнала мотор слегка тянет и рыщет, а не стоит.
+        bias[CellType::Motor as usize] += 0.3;
         let mut sensor_tuning = [0.0; SENSE_CH];
         for t in sensor_tuning.iter_mut() {
             *t = rng.normal() * 1.0;
         }
+        sensor_tuning[1] += 1.5;
         Self {
             id,
             parent: 0,
@@ -159,7 +165,8 @@ impl Genome {
             bias,
             sensor_tuning,
             plasticity: [
-                rng.f32() * 0.01,
+                // Предки учатся медленно: быстрый случайный Хебб стирал врождённый рефлекс за сотни тиков.
+                rng.f32() * 0.002,
                 rng.normal() * 0.5,
                 rng.normal() * 0.1,
                 rng.normal() * 0.1,
@@ -236,7 +243,7 @@ impl Genome {
         for v in g.sensor_tuning.iter_mut() {
             mutate(v, 0.3);
         }
-        mutate(&mut g.plasticity[0], 0.004);
+        mutate(&mut g.plasticity[0], 0.001);
         for v in g.plasticity[1..].iter_mut() {
             mutate(v, 0.1);
         }

@@ -141,23 +141,45 @@ pub struct Params {
     /// С какой доли чертежа начинает жизнь детёныш (в мире с чертежами вместо `spore_size`).
     /// Мелкая спора не доживает до большого тела, поэтому у крупного вида и дети крупные.
     pub birth_share: f32,
+
+    // Версия 11.
+    /// Запах еды у жерла: на каком расстоянии он слабеет в e раз, px. Пищевой сенсор чует, с какой стороны
+    /// тянет сильнее, далеко за пределами самой пищи. Пахнет несъеденное, поэтому объеденное толпой жерло
+    /// не зовёт. 0 — запаха нет, еда заметна только вплотную.
+    pub scent_range: f32,
+    /// Рыскание: раз в 60 тиков тяга мотора отклоняется на случайный угол до стольких радиан, и тело
+    /// меняет курс. На полной тяге мотор толкает прямо, на слабой рыщет, как бактерия: пока сигнал сильный,
+    /// плыть вперёд, пропал — искать. Без этого тело с одним глазом и одним мотором не может повернуть.
+    pub motor_wobble: f32,
+    /// Кровоток: какую долю разницы с средней сытостью тела клетка с чертежом выравнивает за тик. Без него
+    /// голодное тело первыми теряло мотор и глаз (сами они не едят), то есть слепло именно тогда,
+    /// когда пора искать новую еду. С ним тело живёт и умирает целиком, и отбор идёт по телам.
+    pub blood_flow: f32,
 }
 
 /// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
-/// 9 (3 × f32), 10 (2 × u32 + 6 × f32).
+/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
 pub const V8_PARAMS_BYTES: usize = 4;
 pub const V9_PARAMS_BYTES: usize = 12;
 pub const V10_PARAMS_BYTES: usize = 32;
+pub const V11_PARAMS_BYTES: usize = 12;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     // Сколько байт добавила каждая версия, начиная с пятой.
-    const ADDED: [usize; 6] =
-        [V5_PARAMS_BYTES, V6_PARAMS_BYTES, V7_PARAMS_BYTES, V8_PARAMS_BYTES, V9_PARAMS_BYTES, V10_PARAMS_BYTES];
+    const ADDED: [usize; 7] = [
+        V5_PARAMS_BYTES,
+        V6_PARAMS_BYTES,
+        V7_PARAMS_BYTES,
+        V8_PARAMS_BYTES,
+        V9_PARAMS_BYTES,
+        V10_PARAMS_BYTES,
+        V11_PARAMS_BYTES,
+    ];
     let known = (version as usize).checked_sub(4)?;
     Some(ADDED.get(known..)?.iter().sum())
 }
@@ -270,6 +292,9 @@ scalar_params!(
     size_advantage,
     size_saving,
     birth_share,
+    scent_range,
+    motor_wobble,
+    blood_flow,
 );
 
 impl Default for Params {
@@ -286,7 +311,7 @@ impl Default for Params {
             inertia: 0.55,
             mobility: 0.9,
             max_speed: 2.5,
-            motor_force: 1.8,
+            motor_force: 6.0,
             brownian: 0.05,
             max_bonds: 6,
 
@@ -330,9 +355,11 @@ impl Default for Params {
             night_light: 0.25,
             spot_speed: 1.0,
             nutrient_decay: 0.0005,
-            vents: 8,
-            vent_rate: 3.0,
-            vent_life: 12_000,
+            // Много мелких недолгих источников: у большого вечного жерла колония сидит и размножается вслепую,
+            // а маленький достаётся тому, кто нашёл его первым. На этом держится польза зрения.
+            vents: 20,
+            vent_rate: 1.2,
+            vent_life: 1_500,
 
             tissue_saving: 0.4,
 
@@ -351,7 +378,7 @@ impl Default for Params {
 
             retype_cost: 0.5,
             eat_crowding: 3.0,
-            vent_spread: 150.0,
+            vent_spread: 40.0,
 
             youth: 40,
             kin_tolerance: 1.0,
@@ -361,6 +388,10 @@ impl Default for Params {
             size_advantage: 1.0,
             size_saving: 0.25,
             birth_share: 0.7,
+
+            scent_range: 250.0,
+            motor_wobble: 2.0,
+            blood_flow: 0.2,
         }
     }
 }

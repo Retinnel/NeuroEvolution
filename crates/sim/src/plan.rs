@@ -44,10 +44,17 @@ fn random_kind(rng: &mut Rng) -> CellType {
 }
 
 impl Plan {
-    /// Случайное маленькое тело вокруг клетки-кормилицы.
+    /// Случайное маленькое тело: вокруг клетки-кормилицы или, у каждого четвёртого, вокруг простейшего пловца
+    /// (мотор, напротив него глаз, по бокам рты). Сам собой глаз напротив мотора выпадает слишком редко,
+    /// а дальше пловец соревнуется на равных: не выгоден — вымрет.
     pub fn random(rng: &mut Rng, max: usize) -> Self {
         let kind = if rng.chance(0.55) { CellType::Photo } else { CellType::Mouth };
         let mut plan = Self(vec![Slot { q: 0, r: 0, kind }]);
+        if max >= 4 && rng.chance(0.25) {
+            let swimmer =
+                [(0, 0, CellType::Motor), (1, 0, CellType::Sensor), (0, 1, CellType::Mouth), (1, -1, CellType::Mouth)];
+            plan = Self(swimmer.map(|(q, r, kind)| Slot { q, r, kind }).to_vec());
+        }
         for _ in 0..rng.below(6) {
             plan.add(rng, max);
         }
@@ -56,6 +63,13 @@ impl Plan {
 
     pub fn at(&self, q: i8, r: i8) -> Option<usize> {
         self.0.iter().position(|s| (s.q, s.r) == (q, r))
+    }
+
+    /// Куда смотрит место `k` в целом теле: прочь от соседей. Окружённое место никуда не смотрит.
+    pub fn outward(&self, k: usize) -> Option<Vec2> {
+        let here = self.0[k];
+        let near = self.0.iter().filter(|s| s.touches(here));
+        (-near.map(|s| s.pos() - here.pos()).sum::<Vec2>()).try_normalize()
     }
 
     /// Держится ли порядок роста: каждое место касается одного из предыдущих.

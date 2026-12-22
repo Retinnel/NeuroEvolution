@@ -221,7 +221,7 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–9 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
+    /// Сохранения версий 4–10 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
     #[test]
     fn loads_old_saves() {
         for version in 4..world::SAVE_VERSION {
@@ -243,16 +243,27 @@ mod tests {
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
         }
-        w.params.youth = 0;
-        w.params.kin_tolerance = 0.0;
-        w.params.armor_shield = 0.0;
-        w.params.body_plan = 0;
-        w.params.size_advantage = 0.0;
-        w.params.size_saving = 0.0;
+        w.params.scent_range = 0.0;
+        w.params.motor_wobble = 0.0;
+        w.params.blood_flow = 0.0;
+        if version < 10 {
+            w.params.youth = 0;
+            w.params.kin_tolerance = 0.0;
+            w.params.armor_shield = 0.0;
+            w.params.body_plan = 0;
+            w.params.size_advantage = 0.0;
+            w.params.size_saving = 0.0;
+        }
         let mut bytes = bincode::serialize(&w).unwrap();
         let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
         bytes.drain(end - params::missing_params_bytes(version).unwrap()..end);
         bytes[..4].copy_from_slice(&version.to_le_bytes());
+        if version >= 10 {
+            let plans: Vec<_> =
+                w.genomes.iter().map(|g| g.as_ref().map_or_else(Default::default, |g| g.g.plan.clone())).collect();
+            let slots: Vec<u16> = w.cells.iter().map(|c| c.slot).collect();
+            bytes.extend(bincode::serialize::<(Vec<plan::Plan>, Vec<u16>)>(&(plans, slots)).unwrap());
+        }
         let path = std::env::temp_dir().join(format!("neurogame_test_v{version}.world"));
         std::fs::write(&path, bytes).unwrap();
         let mut w2 = World::load(&path).unwrap();
@@ -366,8 +377,8 @@ mod tests {
     }
 
     /// Одно тело с чертежом в пустом сытом мире.
-    fn lone_body(plan: &[(i8, i8, CellType)]) -> World {
-        let p = Params { initial_cells: 0, min_cells: 0, plan_mutation: 0.0, vents: 0, ..small() };
+    fn lone_body(plan: &[(i8, i8, CellType)], world_size: f32) -> World {
+        let p = Params { world_size, initial_cells: 0, min_cells: 0, plan_mutation: 0.0, vents: 0, ..small() };
         let mut w = World::new(p, 31);
         w.spawn_random();
         w.cells[0].kind = plan[0].2;
@@ -397,7 +408,7 @@ mod tests {
     /// Тело вырастает ровно по чертежу и даёт потомков с таким же телом.
     #[test]
     fn children_repeat_the_body_plan() {
-        let mut w = lone_body(&FISH);
+        let mut w = lone_body(&FISH, 600.0);
         feed(&mut w, 900);
         w.components();
         let mut adults = 0;
@@ -417,7 +428,7 @@ mod tests {
     /// Погибшая клетка отрастает на том же месте.
     #[test]
     fn wounds_heal_by_the_plan() {
-        let mut w = lone_body(&FISH);
+        let mut w = lone_body(&FISH, 600.0);
         w.params.max_cells = FISH.len();
         feed(&mut w, 600);
         assert_eq!(w.alive_count, FISH.len());
@@ -431,6 +442,69 @@ mod tests {
             slots.sort();
             assert_eq!(slots, (0..FISH.len() as u16).collect::<Vec<_>>(), "не заросло место {wounded}");
         }
+    }
+
+    /// Кровоток: в голоде мотор и глаз, которые сами не едят, живут не меньше рта; энергия при этом сохраняется.
+    #[test]
+    fn blood_feeds_the_whole_body() {
+        let mut spread = [0.0f32; 2];
+        for (k, flow) in [0.2, 0.0].into_iter().enumerate() {
+            let mut w = lone_body(&FISH, 600.0);
+            w.params.max_cells = FISH.len();
+            feed(&mut w, 600);
+            w.params.blood_flow = flow;
+            w.cells.iter_mut().filter(|c| c.alive).for_each(|c| {
+                c.energy = if c.kind == CellType::Motor { 0.2 } else { 1.0 };
+            });
+            for _ in 0..10 {
+                w.step();
+            }
+            let e: Vec<f32> = w.cells.iter().filter(|c| c.alive).map(|c| c.energy).collect();
+            assert_eq!(e.len(), FISH.len());
+            spread[k] = e.iter().fold(f32::MIN, |a, &b| a.max(b)) - e.iter().fold(f32::MAX, |a, &b| a.min(b));
+        }
+        assert!(spread[0] < 0.1 && spread[0] < spread[1] * 0.5, "разброс сытости {spread:?}");
+    }
+
+    /// Простейшее зрячее тело (сенсор рядом с мотором) по запаху доплывает до далёкой еды, а без запаха нет.
+    #[test]
+    fn scent_leads_to_distant_food() {
+        const EYE: [(i8, i8, CellType); 4] =
+            [(0, 0, CellType::Motor), (1, 0, CellType::Sensor), (0, 1, CellType::Mouth), (1, -1, CellType::Mouth)];
+        let mut end = [0.0f32; 2];
+        for (k, scent) in [400.0, 0.0].into_iter().enumerate() {
+            let mut w = lone_body(&EYE, 1600.0);
+            w.params.max_cells = 4;
+            w.params.vents = 1;
+            w.params.scent_range = scent;
+            let g = &mut w.genomes[0].as_mut().unwrap().g;
+            g.sensor_tuning = [0.0, 2.0, 0.0, 0.0];
+            g.bias = [0.0; NUM_TYPES];
+            g.plasticity = [0.0; 5];
+            g.syn_init = [[0.0; NUM_TYPES]; NUM_TYPES];
+            g.syn_init[CellType::Sensor as usize][CellType::Motor as usize] = 2.5;
+            feed(&mut w, 200);
+            assert_eq!(w.alive_count, 4);
+            w.vents[0].life = 1_000_000;
+            w.vents[0].age = 500_000;
+            w.params.vent_speed = 0.0;
+            // Еда в 500 px прямо по курсу тела; сама она не расплывается, до тела доходит только запах.
+            let nose = w.cells.iter().position(|c| c.alive && c.kind == CellType::Sensor).unwrap();
+            let size = w.params.world_size;
+            let food = (w.cells[nose].pos + w.cells[nose].out_dir * 500.0).rem_euclid(Vec2::splat(size));
+            w.vents[0].pos = food;
+            for _ in 0..1500 {
+                w.nutrients.data.fill(0.0);
+                w.nutrients.add(food, 5.0);
+                w.cells.iter_mut().for_each(|c| {
+                    c.energy = 1.5;
+                    c.age = 100;
+                });
+                w.step();
+            }
+            end[k] = wrap_delta(w.cells[nose].pos - food, w.params.world_size).length();
+        }
+        assert!(end[0] < 150.0 && end[1] > 350.0, "до еды осталось: с запахом {:.0}, без {:.0}", end[0], end[1]);
     }
 
     /// Любая цепочка мутаций оставляет чертёж связным, без наложений и в пределах размера.

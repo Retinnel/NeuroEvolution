@@ -24,7 +24,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 10;
+pub const SAVE_VERSION: u32 = 11;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -236,6 +236,11 @@ impl World {
             w.params.retype_cost = 0.0;
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
+        }
+        if version < 11 {
+            w.params.scent_range = 0.0;
+            w.params.motor_wobble = 0.0;
+            w.params.blood_flow = 0.0;
         }
         if version < 10 {
             w.params.youth = 0;
@@ -864,7 +869,7 @@ impl World {
     }
 
     /// Стимулы сенсора: [градиент света, градиент еды, чужие клетки впереди, касание чужих].
-    fn sense(&self, c: &Cell, p: &Params) -> [f32; SENSE_CH] {
+    fn sense(&self, c: &Cell, smells: &[f32], p: &Params) -> [f32; SENSE_CH] {
         let d = c.out_dir;
         let h = 12.0;
         let s0 = (self.light.sample(c.pos + d * h) - self.light.sample(c.pos - d * h)) * 6.0;
@@ -890,17 +895,53 @@ impl World {
                 }
             }
         });
-        [s0, s1, (ahead * 0.5).min(2.0), touch.min(2.0)]
+        [s0, s1 + self.scent(c.pos, d, smells, p), (ahead * 0.5).min(2.0), touch.min(2.0)]
+    }
+
+    /// Запах жерл вдоль направления `d`: от −1.5 (тянет сзади) до 1.5 (тянет спереди). Важна доля запаха
+    /// с каждой стороны, а не его сила, поэтому далёкое жерло чуется так же ясно, пока запах вообще есть.
+    fn scent(&self, pos: Vec2, d: Vec2, smells: &[f32], p: &Params) -> f32 {
+        let (mut total, mut along) = (0.0f32, 0.0f32);
+        for (v, smell) in self.vents.iter().zip(smells) {
+            let to = wrap_delta(v.pos - pos, p.world_size);
+            let r = to.length();
+            let s = smell * (-r / p.scent_range).exp();
+            total += s;
+            // У самого жерла направление на него уже не важно: сигнал плавно гаснет.
+            along += s * to.dot(d) / (r + 30.0);
+        }
+        1.5 * along / (total + 0.05)
+    }
+
+    /// Как сильно пахнет каждое жерло: средняя несъеденная пища в его круге. Пусто, если запаха нет.
+    fn vent_smells(&self, p: &Params) -> Vec<f32> {
+        if p.scent_range <= 0.0 {
+            return Vec::new();
+        }
+        let cell = self.nutrients.cell;
+        let n = (p.vent_spread / cell).ceil().max(1.0) as i32;
+        let smell = |v: &Vent| {
+            let (mut sum, mut count) = (0.0, 0.0);
+            for (dx, dy) in (-n..=n).flat_map(|dy| (-n..=n).map(move |dx| (dx, dy))) {
+                if dx * dx + dy * dy <= n * n {
+                    sum += self.nutrients.at(v.pos + Vec2::new(dx as f32, dy as f32) * cell);
+                    count += 1.0;
+                }
+            }
+            sum / count
+        };
+        self.vents.iter().map(smell).collect()
     }
 
     fn neural_pass(&mut self, p: &Params) {
+        let smells = self.vent_smells(p);
         let acts: Vec<f32> = self.cells.iter().map(|c| c.act).collect();
         let vers: Vec<u32> = self.cells.iter().map(|c| if c.alive { c.ver } else { u32::MAX }).collect();
         let stims: Vec<[f32; SENSE_CH]> = (0..self.cells.len())
             .into_par_iter()
             .map(|i| {
                 let c = &self.cells[i];
-                if c.alive && c.kind == CellType::Sensor { self.sense(c, p) } else { [0.0; SENSE_CH] }
+                if c.alive && c.kind == CellType::Sensor { self.sense(c, &smells, p) } else { [0.0; SENSE_CH] }
             })
             .collect();
         let World { cells, genomes, .. } = self;
@@ -1023,14 +1064,20 @@ impl World {
                         f += d / dist * (dist - rest) * p.bond_stiffness;
                         centroid += d;
                     }
+                    let steers = matches!(c.kind, CellType::Motor | CellType::Sensor) && self.is_planned(c);
+                    let planned = if steers { self.genome(c.genome).plan.outward(c.slot as usize) } else { None };
                     let out_dir = if c.bonds.is_empty() {
                         c.dir
+                    } else if let Some(out) = planned {
+                        // Руль и взгляд задаёт чертёж: иначе у недоросшего или раненого тела они перекашиваются.
+                        self.heading(i).rotate(out)
                     } else {
                         let m = -centroid / c.bonds.len() as f32;
                         if m.length_squared() > 1.0 { m.normalize() } else { c.out_dir }
                     };
                     if c.kind == CellType::Motor {
-                        f -= out_dir * c.act * p.motor_force;
+                        let aim = p.motor_wobble * (1.0 - c.act.abs()) * hash_signed(tick / 60, i as u64);
+                        f -= Vec2::from_angle(aim).rotate(out_dir) * c.act * p.motor_force;
                     }
                     f += Vec2::new(hash_signed(tick, 2 * i as u64), hash_signed(tick, 2 * i as u64 + 1)) * p.brownian;
                     let mut vel = c.vel * p.inertia + f * p.mobility;
@@ -1225,6 +1272,19 @@ impl World {
             }
             c.energy += d * k;
         });
+        // Кровоток: у тела с чертежом сытость общая (тоже консервативно).
+        if p.blood_flow > 0.0 && p.body_plan > 0 {
+            let mut body = vec![(0f32, 0f32); self.cells.len()];
+            let flows = |c: &Cell| c.alive && c.slot != NO_SLOT && !c.bonds.is_empty();
+            for c in self.cells.iter().filter(|c| flows(c)) {
+                let b = &mut body[c.organism as usize];
+                *b = (b.0 + c.energy, b.1 + 1.0);
+            }
+            self.cells.par_iter_mut().filter(|c| flows(c)).for_each(|c| {
+                let (sum, n) = body[c.organism as usize];
+                c.energy += (sum / n - c.energy) * p.blood_flow.min(1.0);
+            });
+        }
     }
 
     /// Готова ли клетка делиться: хочет, сыта и отдохнула от прошлого деления.

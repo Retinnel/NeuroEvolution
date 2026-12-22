@@ -359,14 +359,16 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.day_length, 500.0..=30_000.0).logarithmic(true).text("длина суток"));
         ui.add(egui::Slider::new(&mut p.spot_speed, 0.0..=10.0).text("дрейф солнечных пятен"));
         ui.add(egui::Slider::new(&mut p.nutrient_regen, 0.0..=0.005).text("прирост пищи"));
-        ui.add(egui::Slider::new(&mut p.vents, 0..=40).text("жерла (источники пищи)"))
+        ui.add(egui::Slider::new(&mut p.vents, 0..=100).text("жерла (источники пищи)"))
             .on_hover_text("Точечные источники пищи: живут ограниченное время, потом появляются в другом месте.\nВокруг них градиент — пищевые сенсоры могут его найти.");
         ui.add(egui::Slider::new(&mut p.vent_rate, 0.0..=10.0).text("мощность жерла"));
         ui.add(egui::Slider::new(&mut p.vent_spread, 0.0..=400.0).text("разброс пищи у жерла"))
             .on_hover_text("Радиус круга, по которому жерло рассыпает пищу.\n0 — вся еда в одной точке, и вокруг неё давка.");
         ui.add(egui::Slider::new(&mut p.eat_crowding, 0.0..=5.0).text("теснота у еды"))
             .on_hover_text("Насколько труднее есть в толпе: несъеденная пища расплывается вокруг.");
-        ui.add(egui::Slider::new(&mut p.vent_life, 1000..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
+        ui.add(egui::Slider::new(&mut p.vent_life, 300..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
+        ui.add(egui::Slider::new(&mut p.scent_range, 0.0..=1000.0).text("дальность запаха еды"))
+            .on_hover_text("Сенсор чует, с какой стороны несъеденная еда, даже издалека. 0 — чует только вплотную.");
         ui.add(egui::Slider::new(&mut p.vent_speed, 0.0..=1.0).text("скорость жерл"))
             .on_hover_text("Насколько быстро источники пищи плывут по миру (px за тик, у каждого немного своя).\n0 — стоят на месте.");
         ui.add(egui::Slider::new(&mut p.nutrient_decay, 0.0..=0.005).logarithmic(true).text("распад пищи"));
@@ -408,10 +410,14 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Насколько крупный кусает мелкого сильнее, чем мелкий крупного. 0 — размер хищника не важен.");
         ui.add(egui::Slider::new(&mut p.size_saving, 0.0..=0.6).text("экономия крупного тела"))
             .on_hover_text("Насколько меньше энергии тратит клетка в большом теле. В природе около 0.25.");
-        ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=3.0).text("сила моторов"));
+        ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=10.0).text("сила моторов"));
+        ui.add(egui::Slider::new(&mut p.motor_wobble, 0.0..=3.0).text("рыскание"))
+            .on_hover_text("Насколько случайно мотор меняет курс при слабом сигнале. На сильном он всегда толкает прямо.");
         ui.add(egui::Slider::new(&mut p.motor_act_cost, 0.0..=0.02).text("цена движения"))
             .on_hover_text("Сколько энергии за тик тратит мотор, работающий в полную силу.");
         ui.add(egui::Slider::new(&mut p.share_rate, 0.0..=0.3).text("обмен энергией"));
+        ui.add(egui::Slider::new(&mut p.blood_flow, 0.0..=1.0).text("кровоток"))
+            .on_hover_text("Насколько общая сытость у всего тела. 0 — голодное тело первыми теряет мотор и глаз.");
         ui.add(egui::Slider::new(&mut p.synapse_cost, 0.0..=0.003).text("цена синапса"));
         ui.add(egui::Slider::new(&mut p.base_cost, 0.0..=0.02).text("базовый метаболизм"));
         ui.add(egui::Slider::new(&mut p.divide_energy, 0.5..=3.0).text("энергия деления"));
