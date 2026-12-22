@@ -96,19 +96,26 @@ pub struct Params {
     pub bite_cost: f32,
     /// Усталость мотора: как `fatigue`, но для моторов. Постоянно включённый мотор слабеет.
     pub motor_fatigue: f32,
+
+    // Версия 7.
+    /// Наибольшее число клеток в споре: спора уносит копии соседей матери вместе с их типами.
+    /// 1 — всегда одна стволовая клетка, и тело каждый раз собирается заново.
+    pub spore_size: u32,
 }
 
-/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32) и 6 (3 × f32).
+/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32) и 7 (u32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
+pub const V7_PARAMS_BYTES: usize = 4;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     match version {
-        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES),
-        5 => Some(V6_PARAMS_BYTES),
-        6 => Some(0),
+        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES),
+        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES),
+        6 => Some(V7_PARAMS_BYTES),
+        7 => Some(0),
         _ => None,
     }
 }
@@ -208,6 +215,7 @@ scalar_params!(
     vent_speed,
     bite_cost,
     motor_fatigue,
+    spore_size,
 );
 
 impl Default for Params {
@@ -280,6 +288,8 @@ impl Default for Params {
             vent_speed: 0.1,
             bite_cost: 0.0,
             motor_fatigue: 0.0,
+
+            spore_size: 4,
         }
     }
 }

@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 6;
+pub const SAVE_VERSION: u32 = 7;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -404,6 +404,14 @@ impl World {
             return;
         }
         let spore = c.want_spore > 0.5;
+        if spore {
+            let donors = self.spore_donors(i);
+            if donors.len() > 1 {
+                self.release_cluster(&donors, dirv);
+                return;
+            }
+        }
+        let c = &self.cells[i];
         let (pos, kind, gi, memory, morpho, adhesion, organism, org_size) =
             (c.pos, c.kind, c.genome, c.memory, c.morpho, c.adhesion, c.organism, c.org_size);
         let max_age = self.random_max_age();
@@ -449,6 +457,97 @@ impl World {
             let m = &mut self.cells[i];
             m.pos = (m.pos - dirv * r * 0.3).rem_euclid(Vec2::splat(world));
             self.try_bond(i, child.idx as usize);
+        }
+    }
+
+    /// Клетки, которые войдут в спору матери `i` (она первая). Размер задаёт её адгезия, то есть
+    /// геном: липкая мать отпускает комочек до `spore_size` клеток, рыхлая — одиночку.
+    /// Комочек растёт по связям, поэтому связен; сначала берутся типы, которых в нём ещё нет, —
+    /// так сенсор и мотор попадают к потомству вместе.
+    pub(crate) fn spore_donors(&self, i: usize) -> Vec<usize> {
+        let p = &self.params;
+        let max = ((1.0 + self.cells[i].adhesion * p.spore_size as f32) as usize).min(p.spore_size as usize);
+        let mut donors = vec![i];
+        while donors.len() < max {
+            let mut next = None;
+            for b in donors.iter().flat_map(|&d| &self.cells[d].bonds) {
+                let j = b.idx as usize;
+                // Донор платит за дочь столько же, сколько при делении: голодный не участвует.
+                if donors.contains(&j) || self.cells[j].energy < p.divide_energy * 0.5 {
+                    continue;
+                }
+                let new_type = donors.iter().all(|&d| self.cells[d].kind != self.cells[j].kind);
+                if new_type || next.is_none() {
+                    next = Some(j);
+                }
+                if new_type {
+                    break;
+                }
+            }
+            match next {
+                Some(j) => donors.push(j),
+                None => break,
+            }
+        }
+        donors
+    }
+
+    /// Спора из нескольких клеток: каждый донор делится, дочери повторяют расположение, типы и связи
+    /// доноров и вместе уходят с одним мутировавшим геномом.
+    fn release_cluster(&mut self, donors: &[usize], dirv: Vec2) {
+        let world = self.params.world_size;
+        let divide_cost = self.params.divide_cost;
+        let mature_age = self.params.differentiation_age;
+        if donors.iter().any(|&d| (self.cells[d].energy - divide_cost) * 0.5 <= 0.05) {
+            return;
+        }
+        let mother = donors[0];
+        let origin = self.cells[mother].pos;
+        let rel: Vec<Vec2> = donors.iter().map(|&d| wrap_delta(self.cells[d].pos - origin, world)).collect();
+        // Сдвиг, при котором даже самая задняя дочь оказывается впереди матери.
+        let back = rel.iter().map(|r| -r.dot(dirv)).fold(0.0, f32::max);
+        let shift = dirv * (back + self.cells[mother].radius() * 2.4);
+
+        let id = self.next_id();
+        let g = self.genomes[self.cells[mother].genome as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
+        let genome = self.add_genome(g);
+        self.stats.spores += 1;
+        let mut children = Vec::with_capacity(donors.len());
+        for (&d, r) in donors.iter().zip(&rel) {
+            let max_age = self.random_max_age();
+            let m = &mut self.cells[d];
+            m.energy = (m.energy - divide_cost) * 0.5;
+            m.last_division = m.age;
+            // Дочь зрелой клетки рождается зрелой: иначе она заново выбирает тип и сенсор с мотором теряются.
+            let age = m.age.min(mature_age);
+            let child = Cell {
+                genome,
+                age,
+                last_division: age,
+                pos: (origin + *r + shift).rem_euclid(Vec2::splat(world)),
+                vel: dirv * 1.5,
+                dir: m.dir,
+                out_dir: m.out_dir,
+                kind: m.kind,
+                energy: m.energy,
+                max_age,
+                adhesion: m.adhesion,
+                memory: m.memory,
+                morpho: m.morpho,
+                ..Default::default()
+            };
+            self.stats.energy.divide_out += divide_cost as f64;
+            children.push(self.alloc_cell(child).idx as usize);
+        }
+        let organism = *children.iter().min().unwrap() as u32;
+        for (a, &ca) in children.iter().enumerate() {
+            self.cells[ca].organism = organism;
+            self.cells[ca].org_size = children.len() as u32;
+            for b in a + 1..children.len() {
+                if self.cells[donors[a]].bonds.iter().any(|x| x.idx as usize == donors[b]) {
+                    self.try_bond(ca, children[b]);
+                }
+            }
         }
     }
 
@@ -923,23 +1022,21 @@ impl World {
             }
         }
         // Деление.
-        let candidates: Vec<usize> = self
-            .cells
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                c.alive
-                    && c.want_divide > 0.5
-                    && c.energy > p.divide_energy
-                    && c.age.saturating_sub(c.last_division) >= p.divide_cooldown
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let ready = |c: &Cell| {
+            c.alive
+                && c.want_divide > 0.5
+                && c.energy > p.divide_energy
+                && c.age.saturating_sub(c.last_division) >= p.divide_cooldown
+        };
+        let candidates: Vec<usize> = self.cells.iter().enumerate().filter(|(_, c)| ready(c)).map(|(i, _)| i).collect();
         for i in candidates {
             if self.alive_count >= p.max_cells {
                 break;
             }
-            self.divide(i);
+            // Клетка могла только что отдать дочь в спору соседа.
+            if ready(&self.cells[i]) {
+                self.divide(i);
+            }
         }
     }
 

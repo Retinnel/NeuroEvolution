@@ -365,6 +365,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Сколько энергии теряет клетка, отрываясь от организма. 0 — рассыпаться можно бесплатно.");
         ui.add(egui::Slider::new(&mut p.detach_chance, 0.005..=1.0).logarithmic(true).text("лёгкость отрыва"))
             .on_hover_text("1 — клетка отрывается, как только захотела; меньше — должна хотеть этого долго.");
+        ui.add(egui::Slider::new(&mut p.spore_size, 1..=12).text("клеток в споре, до"))
+            .on_hover_text("Спора уносит с собой копии соседних клеток с их типами, например сенсор вместе с мотором.\nТочный размер решает геном. 1 — всегда одна клетка, тело собирается с нуля.");
         ui.separator();
         ui.add(egui::Slider::new(&mut p.syn_budget, 0.5..=20.0).logarithmic(true).text("предел силы входов"))
             .on_hover_text("Наибольшая сумма весов входящих синапсов клетки. Больше — нейроны легче залипают на максимуме.");

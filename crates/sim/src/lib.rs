@@ -173,10 +173,10 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4 и 5 (без последних параметров `Params`) открываются с их умолчаниями.
+    /// Сохранения версий 4–6 (без последних параметров `Params`) открываются с их умолчаниями.
     #[test]
     fn loads_old_saves() {
-        for version in [4, 5] {
+        for version in [4, 5, 6] {
             loads_old_save(version);
         }
     }
@@ -219,9 +219,10 @@ mod tests {
 
     /// Врождённый вес связи соответствует нынешним типам обеих клеток, даже если они сменились
     /// после деления. Пластичность и рост аксонов выключены, чтобы веса не менялись сами.
+    /// Споры одиночные: у комочка веса берутся из мутировавшего генома, а тест гены подменяет.
     #[test]
     fn innate_synapses_follow_cell_types() {
-        let mut w = World::new(Params { syn_budget: 1e9, ..small() }, 19);
+        let mut w = World::new(Params { syn_budget: 1e9, spore_size: 1, ..small() }, 19);
         let mut mixed = 0;
         for _ in 0..1200 {
             for s in w.genomes.iter_mut().flatten() {
@@ -244,6 +245,59 @@ mod tests {
             }
         }
         assert!(mixed > 0);
+    }
+
+    /// Спора уносит копии соседей матери: те же типы, те же связи, один новый геном на всех.
+    #[test]
+    fn spores_carry_a_piece_of_the_body() {
+        use std::collections::HashMap;
+        let mut w = World::new(small(), 23);
+        let mut clusters = 0;
+        let mut mixed = 0;
+        for _ in 0..1500 {
+            let before = w.stats.spores;
+            let known: std::collections::HashSet<u64> = w.genomes.iter().flatten().map(|s| s.g.id).collect();
+            w.step();
+            if w.stats.spores == before {
+                continue;
+            }
+            let mut newborn: HashMap<u32, Vec<u32>> = HashMap::new();
+            for (i, c) in w.cells.iter().enumerate() {
+                if c.alive && c.born_tick == w.tick && !known.contains(&w.genome(c.genome).id) {
+                    newborn.entry(c.genome).or_default().push(i as u32);
+                }
+            }
+            // Обломок старого тела с двумя новорождёнными — не спора: у споры все клетки новые.
+            for (_, cells) in newborn
+                .iter()
+                .filter(|(g, c)| c.len() > 1 && w.genomes[**g as usize].as_ref().unwrap().refs == c.len() as u32)
+            {
+                assert!(cells.len() <= w.params.spore_size as usize);
+                clusters += 1;
+                let first = &w.cells[cells[0] as usize];
+                mixed += cells.iter().any(|&i| w.cells[i as usize].kind != first.kind) as u32;
+                for &i in cells {
+                    let c = &w.cells[i as usize];
+                    assert_eq!((c.organism, c.org_size), (first.organism, cells.len() as u32));
+                    assert!(!c.bonds.is_empty(), "клетка споры ни с кем не связана");
+                    assert!(c.bonds.iter().all(|b| cells.contains(&b.idx)), "связь со старым телом");
+                    for s in c.syn.iter().filter(|s| c.is_bonded_to(s.pre)) {
+                        let pre = w.resolve(s.pre).unwrap();
+                        assert_eq!(s.w, w.genome(c.genome).syn_init[pre.kind as usize][c.kind as usize]);
+                    }
+                }
+            }
+        }
+        assert!(clusters > 0 && mixed > 0, "комочков {clusters}, из разных клеток {mixed}");
+
+        let mut w = World::new(Params { spore_size: 1, ..small() }, 23);
+        for _ in 0..300 {
+            w.step();
+            let single = |c: &&Cell| c.alive && c.want_spore > 0.5;
+            for (i, _) in w.cells.iter().enumerate().filter(|(_, c)| single(c)) {
+                assert_eq!(w.spore_donors(i).len(), 1);
+            }
+        }
     }
 
     #[test]
