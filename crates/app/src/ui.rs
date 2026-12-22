@@ -225,28 +225,33 @@ fn chart(
             .collect();
         painter.add(egui::Shape::line(pts, Stroke::new(1.3, *color)));
     }
-    painter.text(r.left_top() + vec2(5.0, 2.0), Align2::LEFT_TOP, title, FontId::proportional(11.0), Color32::GRAY);
+    let title_rect =
+        painter.text(r.left_top() + vec2(5.0, 2.0), Align2::LEFT_TOP, title, FontId::proportional(11.0), Color32::GRAY);
     let fmt = |name: &str, last: f32| {
         if last.fract().abs() > 1e-3 && last < 100.0 { format!("{name} {last:.2}") } else { format!("{name} {last:.0}") }
     };
-    if series.len() > 3 {
-        // Длинная легенда — под графиком.
+    let last = |data: &[f32]| data.last().copied().unwrap_or(0.0);
+    let legend: Vec<_> = series
+        .iter()
+        .map(|(name, color, data)| {
+            (painter.layout_no_wrap(fmt(name, last(data)), FontId::proportional(11.0), *color), *color)
+        })
+        .collect();
+    let legend_width: f32 = legend.iter().map(|(g, _)| g.size().x + 8.0).sum();
+    if series.len() > 3 || title_rect.right() + legend_width + 5.0 > r.right() {
+        // Легенда не помещается рядом с заголовком — под графиком.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             for (name, color, data) in series {
-                let last = data.last().copied().unwrap_or(0.0);
-                ui.label(egui::RichText::new(fmt(name, last)).small().color(*color));
+                ui.label(egui::RichText::new(fmt(name, last(data))).small().color(*color));
             }
         });
         return out;
     }
     let mut x = r.right() - 5.0;
-    for (name, color, data) in series.iter().rev() {
-        let last = data.last().copied().unwrap_or(0.0);
-        let txt = fmt(name, last);
-        let galley = painter.layout_no_wrap(txt, FontId::proportional(11.0), *color);
+    for (galley, color) in legend.into_iter().rev() {
         x -= galley.size().x;
-        painter.galley(pos2(x, r.top() + 2.0), galley, *color);
+        painter.galley(pos2(x, r.top() + 2.0), galley, color);
         x -= 8.0;
     }
     out
@@ -257,7 +262,8 @@ fn stats_window(ctx: &egui::Context, sim: &SimState, st: &mut UiState) {
     let screen = ctx.content_rect();
     egui::Window::new("📈 Эволюция")
         .open(&mut open)
-        .default_open(false)
+        // В автопроверке окно раскрыто, чтобы графики попадали на скриншот.
+        .default_open(std::env::var_os("NG_AUTOTEST").is_some())
         .default_pos([12.0, screen.bottom() - 40.0]).default_width(380.0).show(ctx, |ui| {
         let ss = &sim.world.stats.samples;
         let col = |f: &dyn Fn(&sim::stats::Sample) -> f32| ss.iter().map(f).collect::<Vec<f32>>();
@@ -296,7 +302,8 @@ fn stats_window(ctx: &egui::Context, sim: &SimState, st: &mut UiState) {
             ],
             false,
             70.0,
-        );
+        )
+        .on_hover_text("Нейро-клетки — нейроны, сенсоры и моторы; доля считается среди клеток многоклеточных.");
         chart(
             ui,
             "Мозг: организмы с дугой сенсор → мотор/рот",

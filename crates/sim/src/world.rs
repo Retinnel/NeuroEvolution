@@ -1240,7 +1240,7 @@ impl World {
             s.synapses += c.syn.len() as u32;
             if c.org_size >= 2 {
                 multi_cells += 1;
-                if c.kind.is_neural() {
+                if matches!(c.kind, CellType::Neuron | CellType::Sensor | CellType::Motor) {
                     neural_in_multi += 1;
                 }
             }
