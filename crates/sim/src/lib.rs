@@ -126,6 +126,8 @@ mod tests {
         p.vent_life = 400;
         p.nutrient_decay = 0.001;
         p.tissue_saving = 0.4;
+        p.vent_speed = 0.3;
+        p.bite_cost = 0.006;
         let mut w = World::new(p, 21);
         let e0 = w.total_energy();
         let n0 = w.stats.energy.net();
@@ -138,6 +140,30 @@ mod tests {
         assert!((actual - expected).abs() / e0.max(1.0) < 1e-3, "{actual:.4} != {expected:.4}");
     }
 
+    /// Жерло дрейфует примерно с заданной скоростью и не скачет, а при нулевой стоит на месте.
+    #[test]
+    fn vents_drift() {
+        for speed in [0.0, 0.3] {
+            let p = Params { vents: 4, vent_life: 100_000, vent_speed: speed, ..small() };
+            let mut w = World::new(p, 17);
+            w.step();
+            let start: Vec<Vec2> = w.vents.iter().map(|v| v.pos).collect();
+            let mut path = vec![0.0f32; start.len()];
+            for _ in 0..500 {
+                let before: Vec<Vec2> = w.vents.iter().map(|v| v.pos).collect();
+                w.step();
+                for (k, v) in w.vents.iter().enumerate() {
+                    path[k] += wrap_delta(v.pos - before[k], w.params.world_size).length();
+                }
+            }
+            for (k, v) in w.vents.iter().enumerate() {
+                assert!(path[k] >= 500.0 * speed * 0.49 && path[k] <= 500.0 * speed * 1.51, "{}", path[k]);
+                let moved = wrap_delta(v.pos - start[k], w.params.world_size).length();
+                assert!(moved >= path[k] * 0.5, "жерло топчется на месте: {moved} из {}", path[k]);
+            }
+        }
+    }
+
     #[test]
     fn nutrients_never_negative() {
         let mut w = World::new(small(), 9);
@@ -147,18 +173,24 @@ mod tests {
         }
     }
 
-    /// Сохранение версии 4 (без последних параметров `Params`) открывается с их умолчаниями.
+    /// Сохранения версий 4 и 5 (без последних параметров `Params`) открываются с их умолчаниями.
     #[test]
-    fn loads_version_4_save() {
+    fn loads_old_saves() {
+        for version in [4, 5] {
+            loads_old_save(version);
+        }
+    }
+
+    fn loads_old_save(version: u32) {
         let mut w = World::new(small(), 4);
         for _ in 0..200 {
             w.step();
         }
         let mut bytes = bincode::serialize(&w).unwrap();
         let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
-        bytes.drain(end - params::V5_PARAMS_BYTES..end);
-        bytes[..4].copy_from_slice(&4u32.to_le_bytes());
-        let path = std::env::temp_dir().join("neurogame_test_v4.world");
+        bytes.drain(end - params::missing_params_bytes(version).unwrap()..end);
+        bytes[..4].copy_from_slice(&version.to_le_bytes());
+        let path = std::env::temp_dir().join(format!("neurogame_test_v{version}.world"));
         std::fs::write(&path, bytes).unwrap();
         let mut w2 = World::load(&path).unwrap();
         assert_eq!(w2.version, world::SAVE_VERSION);

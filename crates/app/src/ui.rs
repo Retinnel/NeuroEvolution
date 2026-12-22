@@ -349,6 +349,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Точечные источники пищи: живут ограниченное время, потом появляются в другом месте.\nВокруг них градиент — пищевые сенсоры могут его найти.");
         ui.add(egui::Slider::new(&mut p.vent_rate, 0.0..=10.0).text("мощность жерла"));
         ui.add(egui::Slider::new(&mut p.vent_life, 1000..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
+        ui.add(egui::Slider::new(&mut p.vent_speed, 0.0..=1.0).text("скорость жерл"))
+            .on_hover_text("Насколько быстро источники пищи плывут по миру (px за тик, у каждого немного своя).\n0 — стоят на месте.");
         ui.add(egui::Slider::new(&mut p.nutrient_decay, 0.0..=0.005).logarithmic(true).text("распад пищи"));
         ui.add(egui::Slider::new(&mut p.tissue_saving, 0.0..=0.9).text("экономия ткани"))
             .on_hover_text("Насколько дешевле базовый метаболизм клетки, окружённой соседями по организму.");
@@ -361,8 +363,12 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Наибольшая сумма весов входящих синапсов клетки. Больше — нейроны легче залипают на максимуме.");
         ui.add(egui::Slider::new(&mut p.fatigue, 0.0..=6.0).text("усталость нейронов"))
             .on_hover_text("Насколько слабеет нейрон, который долго возбуждён.");
+        ui.add(egui::Slider::new(&mut p.motor_fatigue, 0.0..=6.0).text("усталость моторов"))
+            .on_hover_text("Насколько слабеет мотор, который долго включён без перемен. 0 — может толкать вечно.");
         ui.separator();
         ui.add(egui::Slider::new(&mut p.bite, 0.0..=1.0).text("сила укуса"));
+        ui.add(egui::Slider::new(&mut p.bite_cost, 0.0..=0.02).text("цена укуса"))
+            .on_hover_text("Сколько энергии за тик тратит раскрытый рот, даже если кусать некого.");
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
         ui.add(egui::Slider::new(&mut p.size_protection, 0.0..=4.0).text("защита размером"))
             .on_hover_text("Чем крупнее организм, тем слабее укус по его клеткам: укус / (1 + k·ln(размер)).\nОдиночки — лёгкая добыча.");

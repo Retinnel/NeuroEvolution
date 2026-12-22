@@ -78,7 +78,7 @@ pub struct Params {
     pub tissue_saving: f32,
 
     // Поля ниже добавлены в версии 5. Новые скалярные параметры дописывать только в конец:
-    // `World::load` вставляет их умолчания в старые сохранения (см. `V5_PARAMS_BYTES`).
+    // `World::load` вставляет их умолчания в старые сохранения (см. `missing_params_bytes`).
     /// Вероятность, что клетка с низкой адгезией оторвётся за один проход развития: рвётся тот,
     /// кто «хочет» этого долго, а не при первом же колебании.
     pub detach_chance: f32,
@@ -88,10 +88,30 @@ pub struct Params {
     pub syn_budget: f32,
     /// Усталость нейрона: из входа вычитается `fatigue · средняя активность` (за ~200 тиков).
     pub fatigue: f32,
+
+    // Версия 6.
+    /// Средняя скорость дрейфа жерла, px за тик (у каждого своя: от 0.5 до 1.5 этой).
+    pub vent_speed: f32,
+    /// Цена полностью раскрытого рта за тик: кусать впустую невыгодно.
+    pub bite_cost: f32,
+    /// Усталость мотора: как `fatigue`, но для моторов. Постоянно включённый мотор слабеет.
+    pub motor_fatigue: f32,
 }
 
-/// Сколько байт в сохранении занимают параметры, появившиеся в версии 5 (4 × f32).
+/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32) и 6 (3 × f32).
 pub const V5_PARAMS_BYTES: usize = 16;
+pub const V6_PARAMS_BYTES: usize = 12;
+
+/// Скольких последних байт `Params` нет в сохранении версии `version`.
+/// `None` — версия слишком старая или неизвестная.
+pub fn missing_params_bytes(version: u32) -> Option<usize> {
+    match version {
+        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES),
+        5 => Some(V6_PARAMS_BYTES),
+        6 => Some(0),
+        _ => None,
+    }
+}
 
 macro_rules! scalar_params {
     ($($name:ident),* $(,)?) => {
@@ -185,6 +205,9 @@ scalar_params!(
     detach_cost,
     syn_budget,
     fatigue,
+    vent_speed,
+    bite_cost,
+    motor_fatigue,
 );
 
 impl Default for Params {
@@ -253,6 +276,10 @@ impl Default for Params {
             detach_cost: 0.3,
             syn_budget: 3.0,
             fatigue: 2.5,
+
+            vent_speed: 0.1,
+            bite_cost: 0.0,
+            motor_fatigue: 0.0,
         }
     }
 }

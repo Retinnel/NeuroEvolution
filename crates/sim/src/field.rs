@@ -4,7 +4,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::params::Params;
-use crate::rng::Rng;
+use crate::rng::{hash01, Rng};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Field {
@@ -112,7 +112,8 @@ impl LightSpot {
 
 /// «Жерло»: точечный источник питательных веществ. Живёт ограниченное время, плавно
 /// разгорается и гаснет, потом появляется в другом месте. Вокруг него за счёт диффузии и
-/// распада пищи стоит градиент, по которому сенсоры могут найти еду.
+/// распада пищи стоит градиент, по которому сенсоры могут найти еду. При `vent_speed` > 0
+/// жерло ещё и дрейфует: сидячая колония со временем остаётся без еды.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Vent {
     pub pos: Vec2,
@@ -130,6 +131,16 @@ impl Vent {
     pub fn strength(&self) -> f32 {
         let t = self.age as f32 / self.life.max(1) as f32;
         (t / 0.15).min((1.0 - t) / 0.15).clamp(0.0, 1.0)
+    }
+
+    /// Скорость дрейфа, px за тик. Жерло плывёт по плавной извилистой дуге, у каждого свои курс и
+    /// темп (0.5..1.5 от `speed`). Всё это выводится из номера жерла `k` и его срока жизни, поэтому
+    /// хранить в сохранении нечего.
+    pub fn velocity(&self, k: usize, speed: f32) -> Vec2 {
+        let h = |n: u64| hash01(self.life as u64, k as u64 * 4 + n);
+        let tau = std::f32::consts::TAU;
+        let turn = 1.2 * (tau * (self.age as f32 / 5000.0 + h(1))).sin();
+        Vec2::from_angle(tau * h(0) + turn) * speed * (0.5 + h(2))
     }
 }
 

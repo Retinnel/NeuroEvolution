@@ -17,12 +17,12 @@ use crate::cell::{Cell, CellRef, Synapse};
 use crate::field::{compute_light, Field, LightSpot, Vent};
 use crate::genome::*;
 use crate::grid::Grid;
-use crate::params::{Params, V5_PARAMS_BYTES};
+use crate::params::{missing_params_bytes, Params};
 use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 5;
+pub const SAVE_VERSION: u32 = 6;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -209,24 +209,17 @@ impl World {
         let mut head = [0u8; 4];
         f.read_exact(&mut head)?;
         let version = u32::from_le_bytes(head);
-        let mut w: World = if version == 4 {
-            // В версии 5 в конец `Params` добавились параметры, остальное не изменилось.
-            // `Params` идёт сразу за версией и имеет постоянную длину: вставляем умолчания.
-            let defaults = bincode::serialize(&Params::default()).map_err(io::Error::other)?;
-            let (old, new) = defaults.split_at(defaults.len() - V5_PARAMS_BYTES);
-            let mut params = vec![0u8; old.len()];
-            f.read_exact(&mut params)?;
-            bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(f))
-        } else {
-            bincode::deserialize_from((&head[..]).chain(f))
-        }
-        .map_err(io::Error::other)?;
-        if version == 4 {
-            w.version = SAVE_VERSION;
-        }
-        if w.version != SAVE_VERSION {
-            return Err(io::Error::other(format!("save version {} != {}", w.version, SAVE_VERSION)));
-        }
+        let missing = missing_params_bytes(version)
+            .ok_or_else(|| io::Error::other(format!("save version {version} != {SAVE_VERSION}")))?;
+        // Версии различаются только параметрами в конце `Params`. `Params` идёт сразу за версией
+        // и имеет постоянную длину: читаем то, что есть, и дописываем умолчания недостающих.
+        let defaults = bincode::serialize(&Params::default()).map_err(io::Error::other)?;
+        let (old, new) = defaults.split_at(defaults.len() - missing);
+        let mut params = vec![0u8; old.len()];
+        f.read_exact(&mut params)?;
+        let mut w: World =
+            bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(f)).map_err(io::Error::other)?;
+        w.version = SAVE_VERSION;
         Ok(w)
     }
 
@@ -553,7 +546,9 @@ impl World {
                 }
                 // Долго возбуждённый нейрон устаёт, долго заторможенный — отдыхает и легче включается.
                 CellType::Neuron => (input + bias - p.fatigue * c.mean).tanh(),
-                CellType::Motor | CellType::Mouth => (input + bias).tanh(),
+                // Мотор тоже устаёт: тяга держится, только если сигнал меняется.
+                CellType::Motor => (input + bias - p.motor_fatigue * c.mean).tanh(),
+                CellType::Mouth => (input + bias).tanh(),
                 _ => (0.5 * input + bias).tanh() * 0.5,
             };
             c.act += c.kind.neural_tau() * (target - c.act);
@@ -760,6 +755,9 @@ impl World {
                     let mut cost = base + p.type_cost[c.kind as usize] + p.synapse_cost * c.syn.len() as f32;
                     if c.kind == CellType::Motor {
                         cost += p.motor_act_cost * c.act.abs();
+                    }
+                    if c.kind == CellType::Mouth {
+                        cost += p.bite_cost * sigmoid(4.0 * c.act);
                     }
                     let mut photo_gain = 0.0;
                     if c.kind == CellType::Photo {
@@ -1068,6 +1066,7 @@ impl World {
             if v.age >= v.life {
                 *v = Vent::random(&mut self.rng, w, p.vent_life);
             }
+            v.pos = (v.pos + v.velocity(k, p.vent_speed)).rem_euclid(Vec2::splat(w));
             let v = &self.vents[k];
             let total = p.vent_rate * v.strength();
             if total <= 0.0 {

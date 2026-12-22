@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use sim::stats::Sample;
-use sim::{Params, World};
+use sim::{CellType, Params, World};
 
 struct Args {
     ticks: u64,
@@ -169,6 +169,8 @@ struct Summary {
     mean_sz: f32,
     max_sz: f32,
     neural: f32,
+    sensors: f32,
+    motors: f32,
     arc: f32,
     arc_neuron: f32,
     arc_neurons_max: f32,
@@ -193,6 +195,8 @@ fn summarize(seed: u64, w: &World) -> Summary {
         mean_sz: avg(&|s| s.mean_multi_size),
         max_sz: avg(&|s| s.max_size as f32),
         neural: avg(&|s| s.neural_fraction),
+        sensors: avg(&|s| s.types[CellType::Sensor as usize] as f32),
+        motors: avg(&|s| s.types[CellType::Motor as usize] as f32),
         arc: avg(&|s| s.arc_orgs as f32),
         arc_neuron: avg(&|s| s.arc_neuron_orgs as f32),
         arc_neurons_max: avg(&|s| s.arc_max_neurons as f32),
@@ -208,7 +212,7 @@ fn print_summary(label: &str, rows: &[Summary]) {
         if label.is_empty() { String::new() } else { format!(" [{label}]") }
     );
     println!(
-        "{:>6} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6}",
+        "{:>6} {:>8} {:>7} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>6} {:>7} {:>7} {:>7} {:>6}",
         "seed",
         "tick",
         "cells",
@@ -218,6 +222,8 @@ fn print_summary(label: &str, rows: &[Summary]) {
         "meansz",
         "maxsz",
         "neural",
+        "sens",
+        "motor",
         "arcs",
         "arcsN",
         "maxNeur",
@@ -226,7 +232,7 @@ fn print_summary(label: &str, rows: &[Summary]) {
     );
     let line = |name: String, s: &Summary| {
         println!(
-            "{:>6} {:>8} {:>7.0} {:>6.2} {:>6.3} {:>6.0} {:>6.1} {:>6.0} {:>6.3} {:>6.1} {:>7.1} {:>7.1} {:>7.4} {:>6.1}",
+            "{:>6} {:>8} {:>7.0} {:>6.2} {:>6.3} {:>6.0} {:>6.1} {:>6.0} {:>6.3} {:>6.0} {:>6.0} {:>6.1} {:>7.1} {:>7.1} {:>7.4} {:>6.1}",
             name,
             s.tick,
             s.cells,
@@ -236,6 +242,8 @@ fn print_summary(label: &str, rows: &[Summary]) {
             s.mean_sz,
             s.max_sz,
             s.neural,
+            s.sensors,
+            s.motors,
             s.arc,
             s.arc_neuron,
             s.arc_neurons_max,
@@ -259,6 +267,8 @@ fn print_summary(label: &str, rows: &[Summary]) {
             mean_sz: m(&|s| s.mean_sz),
             max_sz: m(&|s| s.max_sz),
             neural: m(&|s| s.neural),
+            sensors: m(&|s| s.sensors),
+            motors: m(&|s| s.motors),
             arc: m(&|s| s.arc),
             arc_neuron: m(&|s| s.arc_neuron),
             arc_neurons_max: m(&|s| s.arc_neurons_max),
