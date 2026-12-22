@@ -217,6 +217,35 @@ mod tests {
         }
     }
 
+    /// Врождённый вес связи соответствует нынешним типам обеих клеток, даже если они сменились
+    /// после деления. Пластичность и рост аксонов выключены, чтобы веса не менялись сами.
+    #[test]
+    fn innate_synapses_follow_cell_types() {
+        let mut w = World::new(Params { syn_budget: 1e9, ..small() }, 19);
+        let mut mixed = 0;
+        for _ in 0..1200 {
+            for s in w.genomes.iter_mut().flatten() {
+                s.g.plasticity[0] = 0.0;
+                s.g.grow_threshold = 1e9;
+                for (i, row) in s.g.syn_init.iter_mut().enumerate() {
+                    for (j, v) in row.iter_mut().enumerate() {
+                        *v = 1.0 + (i * NUM_TYPES + j) as f32 * 0.01;
+                    }
+                }
+            }
+            w.step();
+            for c in w.cells.iter().filter(|c| c.alive) {
+                for s in c.syn.iter().filter(|s| c.is_bonded_to(s.pre)) {
+                    let Some(pre) = w.resolve(s.pre) else { continue };
+                    let want = 1.0 + (pre.kind as usize * NUM_TYPES + c.kind as usize) as f32 * 0.01;
+                    assert_eq!(s.w, want, "{:?} → {:?}", pre.kind, c.kind);
+                    mixed += (pre.kind != c.kind) as u32;
+                }
+            }
+        }
+        assert!(mixed > 0);
+    }
+
     #[test]
     fn save_load_roundtrip() {
         let mut w = World::new(small(), 3);

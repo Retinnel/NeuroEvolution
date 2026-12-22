@@ -361,6 +361,33 @@ impl World {
         }
     }
 
+    /// Клетка сменила тип: её связи с соседями получают веса из генома для новой пары типов
+    /// (исчезнувшие синапсы создаются заново). Дочь рождается с типом матери, поэтому без этого
+    /// ген «сенсор → мотор» почти не действовал: вес оставался от пары одинаковых клеток.
+    fn rewire(&mut self, i: usize) {
+        let bonds: Vec<usize> = self.cells[i].bonds.iter().map(|b| b.idx as usize).collect();
+        for j in bonds {
+            self.set_innate_synapse(i, j);
+            self.set_innate_synapse(j, i);
+        }
+    }
+
+    fn set_innate_synapse(&mut self, pre: usize, post: usize) {
+        let (kp, kq) = (self.cells[pre].kind, self.cells[post].kind);
+        let g = self.genome(self.cells[post].genome);
+        let w = g.syn_init[kp as usize][kq as usize];
+        let cap = incoming_cap(kq, g);
+        let r = self.cell_ref(pre as u32);
+        let tick = self.tick;
+        let c = &mut self.cells[post];
+        if let Some(s) = c.syn.iter_mut().find(|s| s.pre == r) {
+            s.w = w;
+            s.idle = 0;
+        } else if c.syn.len() < cap {
+            c.syn.push(Synapse { pre: r, w, born: tick, idle: 0 });
+        }
+    }
+
     fn divide(&mut self, i: usize) {
         let world = self.params.world_size;
         let divide_cost = self.params.divide_cost;
@@ -837,6 +864,7 @@ impl World {
             .collect();
         let World { cells, genomes, .. } = self;
         let genomes = &*genomes;
+        let old_kinds: Vec<CellType> = cells.iter().map(|c| c.kind).collect();
         cells.par_iter_mut().zip(outs.par_iter()).for_each(|(c, o)| {
             if !c.alive {
                 return;
@@ -869,6 +897,11 @@ impl World {
                 }
             }
         });
+        for (i, &old) in old_kinds.iter().enumerate() {
+            if self.cells[i].alive && self.cells[i].kind != old {
+                self.rewire(i);
+            }
+        }
         // Отсоединение при низкой адгезии: не сразу и не бесплатно. Раньше это был дармовой способ
         // размножаться одиночками, и на длинных прогонах он вытеснял многоклеточных.
         for i in 0..self.cells.len() {
