@@ -346,8 +346,11 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.max_cells, 1000..=200_000).logarithmic(true).text("лимит клеток"));
         ui.add(egui::Slider::new(&mut p.min_cells, 0..=2000).text("самозарождение до"));
         ui.separator();
-        ui.add(egui::Slider::new(&mut p.light_gain, 0.0..=0.2).text("сила фотосинтеза"));
+        ui.add(egui::Slider::new(&mut p.light_gain, 0.0..=0.2).text("сила фотосинтеза"))
+            .on_hover_text("Много света — фотосинтетики забивают мир вплотную, и двигаться становится незачем.");
         ui.add(egui::Slider::new(&mut p.light_cap_per_cell, 0.5..=6.0).text("свет на ячейку"));
+        ui.add(egui::Slider::new(&mut p.shading, 1.0..=5.0).text("затенение в толпе"))
+            .on_hover_text("Насколько фотосинтетики в толпе заслоняют друг другу свет.\n1 — делят его поровну и сбиваются вплотную; больше — толпа редеет, и появляется место плавать.");
         ui.add(egui::Slider::new(&mut p.night_light, 0.0..=1.0).text("свет ночью"));
         ui.add(egui::Slider::new(&mut p.day_length, 500.0..=30_000.0).logarithmic(true).text("длина суток"));
         ui.add(egui::Slider::new(&mut p.spot_speed, 0.0..=10.0).text("дрейф солнечных пятен"));
@@ -382,6 +385,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.size_protection, 0.0..=4.0).text("защита размером"))
             .on_hover_text("Чем крупнее организм, тем слабее укус по его клеткам: укус / (1 + k·ln(размер)).\nОдиночки — лёгкая добыча.");
         ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=3.0).text("сила моторов"));
+        ui.add(egui::Slider::new(&mut p.motor_act_cost, 0.0..=0.02).text("цена движения"))
+            .on_hover_text("Сколько энергии за тик тратит мотор, работающий в полную силу.");
         ui.add(egui::Slider::new(&mut p.share_rate, 0.0..=0.3).text("обмен энергией"));
         ui.add(egui::Slider::new(&mut p.synapse_cost, 0.0..=0.003).text("цена синапса"));
         ui.add(egui::Slider::new(&mut p.base_cost, 0.0..=0.02).text("базовый метаболизм"));

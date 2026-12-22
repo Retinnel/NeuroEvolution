@@ -173,10 +173,10 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–6 (без последних параметров `Params`) открываются с их умолчаниями.
+    /// Сохранения версий 4–7 (без последних параметров `Params`) открываются с их умолчаниями.
     #[test]
     fn loads_old_saves() {
-        for version in [4, 5, 6] {
+        for version in [4, 5, 6, 7] {
             loads_old_save(version);
         }
     }
@@ -186,6 +186,7 @@ mod tests {
         for _ in 0..200 {
             w.step();
         }
+        w.params.shading = 1.0; // старые миры остаются без затенения
         let mut bytes = bincode::serialize(&w).unwrap();
         let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
         bytes.drain(end - params::missing_params_bytes(version).unwrap()..end);
@@ -206,10 +207,12 @@ mod tests {
     #[test]
     fn synapses_stay_within_budget() {
         let mut w = World::new(small(), 13);
-        for _ in 0..800 {
+        // Проход развития меняет веса после нейронного, и до следующего тика они не нормированы,
+        // поэтому последний тик — без развития.
+        for _ in 0..801 {
             w.step();
         }
-        // Синапсы, выросшие после нейронного прохода последнего тика, ещё не нормированы.
+        assert!(w.tick % w.params.grn_interval != 0 && w.tick % w.params.struct_interval != 0);
         let tick = w.tick;
         for c in w.cells.iter().filter(|c| c.alive && c.syn.iter().all(|s| s.born < tick)) {
             let total: f32 = c.syn.iter().map(|s| s.w.abs()).sum();

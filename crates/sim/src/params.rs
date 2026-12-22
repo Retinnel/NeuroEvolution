@@ -101,21 +101,28 @@ pub struct Params {
     /// Наибольшее число клеток в споре: спора уносит копии соседей матери вместе с их типами.
     /// 1 — всегда одна стволовая клетка, и тело каждый раз собирается заново.
     pub spore_size: u32,
+
+    // Версия 8.
+    /// Взаимное затенение: если фотосинтетиков в ячейке в k раз больше `light_cap_per_cell`, каждому
+    /// достаётся `1 / k^shading` света. 1 — делят поровну; больше — толпа теряет свет и редеет.
+    pub shading: f32,
 }
 
-/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32) и 7 (u32).
+/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32) и 8 (f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
+pub const V8_PARAMS_BYTES: usize = 4;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     match version {
-        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES),
-        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES),
-        6 => Some(V7_PARAMS_BYTES),
-        7 => Some(0),
+        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES),
+        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES),
+        6 => Some(V7_PARAMS_BYTES + V8_PARAMS_BYTES),
+        7 => Some(V8_PARAMS_BYTES),
+        8 => Some(0),
         _ => None,
     }
 }
@@ -216,6 +223,7 @@ scalar_params!(
     bite_cost,
     motor_fatigue,
     spore_size,
+    shading,
 );
 
 impl Default for Params {
@@ -232,7 +240,7 @@ impl Default for Params {
             inertia: 0.55,
             mobility: 0.9,
             max_speed: 2.5,
-            motor_force: 0.9,
+            motor_force: 1.8,
             brownian: 0.05,
             max_bonds: 6,
 
@@ -240,10 +248,12 @@ impl Default for Params {
             base_cost: 0.0035,
             //          Stem   Photo  Mouth  Motor  Sensor Neuron Armor
             type_cost: [0.000, 0.002, 0.004, 0.003, 0.003, 0.002, 0.004],
-            motor_act_cost: 0.006,
+            motor_act_cost: 0.002,
             synapse_cost: 0.0003,
-            light_gain: 0.045,
-            light_cap_per_cell: 1.5,
+            // Света мало намеренно: при 0.045 и 1.5 без затенения фотосинтетики забивали мир вплотную,
+            // и сидеть было вдвое выгоднее, чем плыть к свету.
+            light_gain: 0.03,
+            light_cap_per_cell: 1.0,
             absorb_rate: 0.006,
             mouth_absorb_rate: 0.03,
             bite: 0.25,
@@ -290,6 +300,8 @@ impl Default for Params {
             motor_fatigue: 0.0,
 
             spore_size: 4,
+
+            shading: 3.0,
         }
     }
 }

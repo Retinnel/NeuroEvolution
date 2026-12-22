@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 7;
+pub const SAVE_VERSION: u32 = 8;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -219,6 +219,11 @@ impl World {
         f.read_exact(&mut params)?;
         let mut w: World =
             bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(f)).map_err(io::Error::other)?;
+        if version < 8 {
+            // Затенение подобрано вместе с новыми светом и моторами, а у старого мира они свои:
+            // он живёт по прежним законам, пока их не сбросят к умолчанию.
+            w.params.shading = 1.0;
+        }
         w.version = SAVE_VERSION;
         Ok(w)
     }
@@ -888,7 +893,8 @@ impl World {
                     let mut photo_gain = 0.0;
                     if c.kind == CellType::Photo {
                         let n = photo[light.index(c.pos)].max(1) as f32;
-                        photo_gain = light.sample(c.pos) * p.light_gain * (p.light_cap_per_cell / n).min(1.0);
+                        let share = (p.light_cap_per_cell / n).min(1.0).powf(p.shading);
+                        photo_gain = light.sample(c.pos) * p.light_gain * share;
                     }
                     let ni = nutrients.index(c.pos);
                     let share = absorb_rate(c.kind, p) / demand[ni].max(1.0);
