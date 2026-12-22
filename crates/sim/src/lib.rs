@@ -6,6 +6,7 @@ pub mod field;
 pub mod genome;
 pub mod grid;
 pub mod params;
+pub mod plan;
 pub mod rng;
 pub mod stats;
 pub mod world;
@@ -196,7 +197,7 @@ mod tests {
     /// Смена профессии стоит энергии: клетка без запаса не переучивается, стволовая — бесплатно.
     #[test]
     fn retyping_is_paid() {
-        let mut w = World::new(Params { retype_cost: 10.0, ..small() }, 29);
+        let mut w = World::new(Params { retype_cost: 10.0, youth: 0, body_plan: 0, ..small() }, 29);
         let mut specialised = 0;
         for _ in 0..600 {
             let before: Vec<_> = w.cells.iter().map(|c| (c.alive, c.ver, c.kind)).collect();
@@ -220,10 +221,10 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–8 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
+    /// Сохранения версий 4–9 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
     #[test]
     fn loads_old_saves() {
-        for version in [4, 5, 6, 7, 8] {
+        for version in 4..world::SAVE_VERSION {
             loads_old_save(version);
         }
     }
@@ -237,9 +238,17 @@ mod tests {
         if version < 8 {
             w.params.shading = 1.0;
         }
-        w.params.retype_cost = 0.0;
-        w.params.eat_crowding = 0.0;
-        w.params.vent_spread = 0.0;
+        if version < 9 {
+            w.params.retype_cost = 0.0;
+            w.params.eat_crowding = 0.0;
+            w.params.vent_spread = 0.0;
+        }
+        w.params.youth = 0;
+        w.params.kin_tolerance = 0.0;
+        w.params.armor_shield = 0.0;
+        w.params.body_plan = 0;
+        w.params.size_advantage = 0.0;
+        w.params.size_saving = 0.0;
         let mut bytes = bincode::serialize(&w).unwrap();
         let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
         bytes.drain(end - params::missing_params_bytes(version).unwrap()..end);
@@ -278,7 +287,7 @@ mod tests {
     /// Споры одиночные: у комочка веса берутся из мутировавшего генома, а тест гены подменяет.
     #[test]
     fn innate_synapses_follow_cell_types() {
-        let mut w = World::new(Params { syn_budget: 1e9, spore_size: 1, ..small() }, 19);
+        let mut w = World::new(Params { syn_budget: 1e9, spore_size: 1, body_plan: 0, ..small() }, 19);
         let mut mixed = 0;
         for _ in 0..1200 {
             for s in w.genomes.iter_mut().flatten() {
@@ -307,7 +316,7 @@ mod tests {
     #[test]
     fn spores_carry_a_piece_of_the_body() {
         use std::collections::HashMap;
-        let mut w = World::new(small(), 23);
+        let mut w = World::new(Params { body_plan: 0, ..small() }, 23);
         let mut clusters = 0;
         let mut mixed = 0;
         for _ in 0..1500 {
@@ -346,7 +355,7 @@ mod tests {
         }
         assert!(clusters > 0 && mixed > 0, "комочков {clusters}, из разных клеток {mixed}");
 
-        let mut w = World::new(Params { spore_size: 1, ..small() }, 23);
+        let mut w = World::new(Params { spore_size: 1, body_plan: 0, ..small() }, 23);
         for _ in 0..300 {
             w.step();
             let single = |c: &&Cell| c.alive && c.want_spore > 0.5;
@@ -354,6 +363,119 @@ mod tests {
                 assert_eq!(w.spore_donors(i).len(), 1);
             }
         }
+    }
+
+    /// Одно тело с чертежом в пустом сытом мире.
+    fn lone_body(plan: &[(i8, i8, CellType)]) -> World {
+        let p = Params { initial_cells: 0, min_cells: 0, plan_mutation: 0.0, vents: 0, ..small() };
+        let mut w = World::new(p, 31);
+        w.spawn_random();
+        w.cells[0].kind = plan[0].2;
+        let g = &mut w.genomes[0].as_mut().unwrap().g;
+        g.plan = plan::Plan(plan.iter().map(|&(q, r, kind)| plan::Slot { q, r, kind }).collect());
+        g.b2[genome::O_DIVIDE] = 9.0;
+        w
+    }
+
+    fn feed(w: &mut World, ticks: usize) {
+        for _ in 0..ticks {
+            w.cells.iter_mut().for_each(|c| c.energy = 2.5);
+            w.step();
+        }
+    }
+
+    const FISH: [(i8, i8, CellType); 7] = [
+        (0, 0, CellType::Mouth),
+        (-1, 0, CellType::Neuron),
+        (0, -1, CellType::Sensor),
+        (-1, 1, CellType::Sensor),
+        (-2, 0, CellType::Motor),
+        (-1, -1, CellType::Armor),
+        (-2, 1, CellType::Armor),
+    ];
+
+    /// Тело вырастает ровно по чертежу и даёт потомков с таким же телом.
+    #[test]
+    fn children_repeat_the_body_plan() {
+        let mut w = lone_body(&FISH);
+        feed(&mut w, 900);
+        w.components();
+        let mut adults = 0;
+        for c in w.cells.iter().filter(|c| c.alive) {
+            let plan = &w.genome(c.genome).plan.0;
+            assert_eq!(plan.len(), FISH.len());
+            assert_eq!(c.kind, FISH[c.slot as usize].2);
+            assert!(c.org_size as usize <= FISH.len());
+            for b in &c.bonds {
+                assert!(plan[c.slot as usize].touches(plan[w.cells[b.idx as usize].slot as usize]), "лишняя связь");
+            }
+            adults += (c.slot == 0 && c.org_size as usize == FISH.len()) as u32;
+        }
+        assert!(adults >= 3, "взрослых тел {adults}");
+    }
+
+    /// Погибшая клетка отрастает на том же месте.
+    #[test]
+    fn wounds_heal_by_the_plan() {
+        let mut w = lone_body(&FISH);
+        w.params.max_cells = FISH.len();
+        feed(&mut w, 600);
+        assert_eq!(w.alive_count, FISH.len());
+        for wounded in 0..FISH.len() as u16 {
+            let i = w.cells.iter().position(|c| c.alive && c.slot == wounded).unwrap();
+            w.cells[i].age = w.cells[i].max_age + 1;
+            w.step();
+            assert_eq!(w.alive_count, FISH.len() - 1);
+            feed(&mut w, 100);
+            let mut slots: Vec<u16> = w.cells.iter().filter(|c| c.alive).map(|c| c.slot).collect();
+            slots.sort();
+            assert_eq!(slots, (0..FISH.len() as u16).collect::<Vec<_>>(), "не заросло место {wounded}");
+        }
+    }
+
+    /// Любая цепочка мутаций оставляет чертёж связным, без наложений и в пределах размера.
+    #[test]
+    fn mutated_plans_stay_valid() {
+        let mut rng = rng::Rng::new(5);
+        let mut largest = 0;
+        for _ in 0..200 {
+            let mut p = plan::Plan::random(&mut rng, 20);
+            for _ in 0..200 {
+                p.mutate(&mut rng, 20);
+                assert!(!p.0.is_empty() && p.0.len() <= 20 && p.is_connected());
+                assert!(p.0.iter().enumerate().all(|(k, s)| p.at(s.q, s.r) == Some(k) && s.kind != CellType::Stem));
+                largest = largest.max(p.0.len());
+            }
+        }
+        assert!(largest >= 12, "чертежи не растут: {largest}");
+    }
+
+    /// Мир прежних законов, которому включили чертежи: они снимаются с живых тел.
+    #[test]
+    fn old_bodies_get_a_plan() {
+        let mut w = World::new(Params { body_plan: 0, ..small() }, 7);
+        for _ in 0..600 {
+            w.step();
+        }
+        assert!(w.genomes.iter().flatten().all(|s| s.g.plan.0.is_empty()));
+        w.params.body_plan = 12;
+        while w.tick % w.params.grn_interval != 0 || w.tick < 604 {
+            w.step();
+        }
+        let mut multi = 0;
+        for c in w.cells.iter().filter(|c| c.alive) {
+            let plan = &w.genome(c.genome).plan;
+            assert!(!plan.0.is_empty() && plan.0.len() <= 12 && plan.is_connected());
+            if c.slot != plan::NO_SLOT {
+                assert_eq!(plan.0[c.slot as usize].kind, c.kind);
+                multi += (c.slot > 0) as u32;
+            }
+        }
+        assert!(multi > 0);
+        for _ in 0..600 {
+            w.step();
+        }
+        assert!(w.alive_count > 0);
     }
 
     #[test]
@@ -365,6 +487,10 @@ mod tests {
         let path = std::env::temp_dir().join("neurogame_test.world");
         w.save(&path).unwrap();
         let mut w2 = World::load(&path).unwrap();
+        assert!(w.cells.iter().zip(&w2.cells).all(|(a, b)| a.slot == b.slot));
+        for (a, b) in w.genomes.iter().zip(&w2.genomes) {
+            assert_eq!(a.as_ref().map(|g| &g.g.plan), b.as_ref().map(|g| &g.g.plan));
+        }
         for _ in 0..50 {
             w.step();
             w2.step();

@@ -117,28 +117,49 @@ pub struct Params {
     /// Радиус круга, по которому жерло рассыпает пищу, px (гуще к центру). 0 — пятно 3×3 ячейки:
     /// вся еда в одной точке, и едоки сбиваются вокруг неё плотным комом.
     pub vent_spread: f32,
+
+    // Версия 10.
+    /// До этого возраста клетка выбирает тип бесплатно: дочь рождается с типом матери, и без этого
+    /// тело, растущее делением, платило бы `retype_cost` за каждую непохожую на мать клетку.
+    pub youth: u32,
+    /// Насколько клетки одного тела не мешают друг другу есть и ловить свет (для `eat_crowding` и
+    /// `shading`): 1 — теснят только чужие, 0 — свои мешают так же, как чужие.
+    pub kin_tolerance: f32,
+    /// Броня прикрывает соседей по связям: доля `armor_protection`, которую даёт соседу каждая
+    /// клетка брони (сумма не больше 1). 0 — броня защищает только себя.
+    pub armor_shield: f32,
+    /// Предел клеток в чертеже тела (`plan.rs`). Тело растёт по чертежу из генома, взрослое даёт
+    /// споры, раны зарастают. 0 — прежний закон: тип и деление каждой клетки решает её сеть.
+    pub body_plan: u32,
+    /// Вероятность, что в споре изменится чертёж тела.
+    pub plan_mutation: f32,
+    /// Перевес в размере при укусе: сила умножается на (размер хищника / размер жертвы)^k, но не
+    /// больше чем в 4 раза и не меньше чем в 1/4. 0 — размер хищника не важен.
+    pub size_advantage: f32,
+    /// Крупное тело экономнее: расход каждой клетки делится на размер^k (в природе k ≈ 0.25).
+    pub size_saving: f32,
+    /// С какой доли чертежа начинает жизнь детёныш (в мире с чертежами вместо `spore_size`).
+    /// Мелкая спора не доживает до большого тела, поэтому у крупного вида и дети крупные.
+    pub birth_share: f32,
 }
 
 /// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
-/// 9 (3 × f32).
+/// 9 (3 × f32), 10 (2 × u32 + 6 × f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
 pub const V8_PARAMS_BYTES: usize = 4;
 pub const V9_PARAMS_BYTES: usize = 12;
+pub const V10_PARAMS_BYTES: usize = 32;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
-    match version {
-        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
-        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
-        6 => Some(V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
-        7 => Some(V8_PARAMS_BYTES + V9_PARAMS_BYTES),
-        8 => Some(V9_PARAMS_BYTES),
-        9 => Some(0),
-        _ => None,
-    }
+    // Сколько байт добавила каждая версия, начиная с пятой.
+    const ADDED: [usize; 6] =
+        [V5_PARAMS_BYTES, V6_PARAMS_BYTES, V7_PARAMS_BYTES, V8_PARAMS_BYTES, V9_PARAMS_BYTES, V10_PARAMS_BYTES];
+    let known = (version as usize).checked_sub(4)?;
+    Some(ADDED.get(known..)?.iter().sum())
 }
 
 macro_rules! scalar_params {
@@ -241,12 +262,20 @@ scalar_params!(
     retype_cost,
     eat_crowding,
     vent_spread,
+    youth,
+    kin_tolerance,
+    armor_shield,
+    body_plan,
+    plan_mutation,
+    size_advantage,
+    size_saving,
+    birth_share,
 );
 
 impl Default for Params {
     fn default() -> Self {
         Self {
-            world_size: 1600.0,
+            world_size: 2400.0,
             max_cells: 25_000,
             min_cells: 250,
             initial_cells: 800,
@@ -273,10 +302,10 @@ impl Default for Params {
             light_cap_per_cell: 1.0,
             absorb_rate: 0.006,
             mouth_absorb_rate: 0.03,
-            bite: 0.25,
+            bite: 0.4,
             bite_efficiency: 0.8,
             armor_protection: 0.85,
-            size_protection: 1.0,
+            size_protection: 0.0,
             share_rate: 0.08,
             body_value: 0.3,
 
@@ -323,6 +352,15 @@ impl Default for Params {
             retype_cost: 0.5,
             eat_crowding: 3.0,
             vent_spread: 150.0,
+
+            youth: 40,
+            kin_tolerance: 1.0,
+            armor_shield: 0.4,
+            body_plan: 40,
+            plan_mutation: 0.3,
+            size_advantage: 1.0,
+            size_saving: 0.25,
+            birth_share: 0.7,
         }
     }
 }

@@ -374,8 +374,16 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("1 — клетка отрывается, как только захотела; меньше — должна хотеть этого долго.");
         ui.add(egui::Slider::new(&mut p.retype_cost, 0.0..=2.0).text("цена смены профессии"))
             .on_hover_text("Сколько энергии теряет клетка, меняя тип. Стволовая специализируется бесплатно.\n0 — молодые клетки мечутся между типами, и мотор то и дело превращается в рот.");
+        ui.add(egui::Slider::new(&mut p.body_plan, 0..=100).text("чертёж тела, клеток до"))
+            .on_hover_text("Тело растёт по чертежу из генома: у детей такое же тело, раны зарастают, потомство даёт только взрослый.\nЗдесь — самый большой разрешённый чертёж. 0 — прежний закон: каждая клетка решает сама.");
+        ui.add(egui::Slider::new(&mut p.plan_mutation, 0.0..=1.0).text("мутации чертежа"))
+            .on_hover_text("Как часто у потомка меняется одна деталь тела: клетка добавилась, исчезла или сменила тип.");
+        ui.add(egui::Slider::new(&mut p.birth_share, 0.1..=1.0).text("размер детёныша"))
+            .on_hover_text("С какой доли взрослого тела начинается жизнь. Крошечная спора большим телом не вырастает.");
+        ui.add(egui::Slider::new(&mut p.kin_tolerance, 0.0..=1.0).text("терпимость к своим"))
+            .on_hover_text("1 — клетки одного тела не теснят друг друга у еды и на свету, 0 — мешают, как чужие.");
         ui.add(egui::Slider::new(&mut p.spore_size, 1..=12).text("клеток в споре, до"))
-            .on_hover_text("Спора уносит с собой копии соседних клеток с их типами, например сенсор вместе с мотором.\nТочный размер решает геном. 1 — всегда одна клетка, тело собирается с нуля.");
+            .on_hover_text("Только без чертежа тела. Спора уносит с собой копии соседних клеток с их типами, например сенсор вместе с мотором.\nТочный размер решает геном. 1 — всегда одна клетка, тело собирается с нуля.");
         ui.separator();
         ui.add(egui::Slider::new(&mut p.syn_budget, 0.5..=20.0).logarithmic(true).text("предел силы входов"))
             .on_hover_text("Наибольшая сумма весов входящих синапсов клетки. Больше — нейроны легче залипают на максимуме.");
@@ -388,8 +396,14 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.bite_cost, 0.0..=0.02).text("цена укуса"))
             .on_hover_text("Сколько энергии за тик тратит раскрытый рот, даже если кусать некого.");
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
+        ui.add(egui::Slider::new(&mut p.armor_shield, 0.0..=1.0).text("броня прикрывает соседей"))
+            .on_hover_text("Какую долю своей защиты каждая клетка брони даёт соседям, с которыми связана.");
         ui.add(egui::Slider::new(&mut p.size_protection, 0.0..=4.0).text("защита размером"))
             .on_hover_text("Чем крупнее организм, тем слабее укус по его клеткам: укус / (1 + k·ln(размер)).\nОдиночки — лёгкая добыча.");
+        ui.add(egui::Slider::new(&mut p.size_advantage, 0.0..=2.0).text("гонка размеров"))
+            .on_hover_text("Насколько крупный кусает мелкого сильнее, чем мелкий крупного. 0 — размер хищника не важен.");
+        ui.add(egui::Slider::new(&mut p.size_saving, 0.0..=0.6).text("экономия крупного тела"))
+            .on_hover_text("Насколько меньше энергии тратит клетка в большом теле. В природе около 0.25.");
         ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=3.0).text("сила моторов"));
         ui.add(egui::Slider::new(&mut p.motor_act_cost, 0.0..=0.02).text("цена движения"))
             .on_hover_text("Сколько энергии за тик тратит мотор, работающий в полную силу.");
@@ -459,6 +473,9 @@ fn brain_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, rec: 
                     }
                 }
             });
+            if world.params.body_plan > 0 && !genome.plan.0.is_empty() {
+                body_plan(ui, world, &genome.plan, &members);
+            }
             ui.horizontal(|ui| {
                 ui.radio_value(&mut st.circle_layout, false, "Анатомия");
                 ui.radio_value(&mut st.circle_layout, true, "Схема (по типам)");
@@ -693,6 +710,44 @@ fn brain_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, rec: 
             s.focus = Some(f);
         }
     }
+}
+
+/// Чертёж тела из генома: закрашены выросшие клетки, контуром — те, которых пока не хватает.
+fn body_plan(ui: &mut egui::Ui, world: &sim::World, plan: &sim::plan::Plan, members: &[u32]) {
+    let mut grown = vec![false; plan.0.len()];
+    for &m in members {
+        if let Some(g) = grown.get_mut(world.cells[m as usize].slot as usize) {
+            *g = true;
+        }
+    }
+    let have = grown.iter().filter(|g| **g).count();
+    let state = if have == grown.len() { "взрослый" } else { "растёт" };
+    ui.horizontal(|ui| {
+        let (resp, painter) = ui.allocate_painter(vec2(120.0, 90.0), Sense::hover());
+        let rect = resp.rect;
+        painter.rect_filled(rect, 4.0, Color32::from_rgb(7, 9, 14));
+        let pts: Vec<_> = plan.0.iter().map(|s| s.pos()).collect();
+        let (mut lo, mut hi) = (pts[0], pts[0]);
+        for p in &pts {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        let mid = (lo + hi) * 0.5;
+        let size = hi - lo + sim::plan::SPACING * 1.4;
+        let k = (rect.width() / size.x).min(rect.height() / size.y).min(2.2);
+        for (i, p) in pts.iter().enumerate() {
+            // В мире ось Y смотрит вверх, на экране — вниз.
+            let at = rect.center() + vec2((p.x - mid.x) * k, (mid.y - p.y) * k);
+            let r = sim::plan::SPACING * 0.45 * k;
+            let color = type_color(plan.0[i].kind);
+            if grown[i] {
+                painter.circle_filled(at, r, color);
+            } else {
+                painter.circle_stroke(at, r, Stroke::new(1.0, color));
+            }
+        }
+        ui.label(format!("Чертёж тела: {have} из {} клеток, {state}.\nПотомки растут по этому же чертежу.", grown.len()));
+    });
 }
 
 fn bar(ui: &mut egui::Ui, v: f32) {

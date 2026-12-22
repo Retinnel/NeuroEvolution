@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::plan::Plan;
 use crate::rng::Rng;
 
 pub const NUM_TYPES: usize = 7;
@@ -113,6 +114,11 @@ pub struct Genome {
     pub axon_range: f32,
 
     pub mutation_rate: f32,
+
+    /// Чертёж тела; пустой — тело растёт по прежним законам. В сейве лежит отдельно, после мира
+    /// (`World::save`): так формат самого генома не меняется и старые миры загружаются.
+    #[serde(skip)]
+    pub plan: Plan,
 }
 
 fn rand_vec(rng: &mut Rng, n: usize, scale: f32) -> Vec<f32> {
@@ -164,6 +170,7 @@ impl Genome {
             max_synapses: 4 + rng.below(6) as u8,
             axon_range: 20.0 + rng.f32() * 30.0,
             mutation_rate: 0.03,
+            plan: Plan::default(),
         }
     }
 

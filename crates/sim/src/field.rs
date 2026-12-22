@@ -92,7 +92,8 @@ impl LightSpot {
     pub fn random(rng: &mut Rng, world: f32) -> Self {
         Self {
             amp: rng.range(0.7, 1.2),
-            sigma: rng.range(0.07, 0.16) * world,
+            // На большой карте пятна не растут: просторнее мир, а не больше света.
+            sigma: rng.range(0.07, 0.16) * world.min(1600.0),
             wx: std::f32::consts::TAU / rng.range(15_000.0, 60_000.0),
             wy: std::f32::consts::TAU / rng.range(15_000.0, 60_000.0),
             phx: rng.range(0.0, std::f32::consts::TAU),

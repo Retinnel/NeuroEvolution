@@ -4,9 +4,10 @@
 //! вектор результатов; изменения применяются отдельным проходом (параллельно, если меняется
 //! только своя клетка, или последовательно, если затрагиваются две клетки).
 
+use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use glam::Vec2;
@@ -18,11 +19,12 @@ use crate::field::{compute_light, Field, LightSpot, Vent};
 use crate::genome::*;
 use crate::grid::Grid;
 use crate::params::{missing_params_bytes, Params};
+use crate::plan::{Plan, Slot, NO_SLOT, SPACING};
 use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 9;
+pub const SAVE_VERSION: u32 = 10;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -200,8 +202,14 @@ impl World {
         if let Some(dir) = path.as_ref().parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let f = BufWriter::new(File::create(path)?);
-        bincode::serialize_into(f, self).map_err(io::Error::other)
+        let mut f = BufWriter::new(File::create(path)?);
+        // Чертежи тел и места клеток идут следом за миром (с версии 10).
+        let plans: Vec<Plan> =
+            self.genomes.iter().map(|g| g.as_ref().map_or_else(Plan::default, |g| g.g.plan.clone())).collect();
+        let slots: Vec<u16> = self.cells.iter().map(|c| c.slot).collect();
+        bincode::serialize_into(&mut f, self).map_err(io::Error::other)?;
+        bincode::serialize_into(&mut f, &(plans, slots)).map_err(io::Error::other)?;
+        f.flush()
     }
 
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
@@ -217,8 +225,8 @@ impl World {
         let (old, new) = defaults.split_at(defaults.len() - missing);
         let mut params = vec![0u8; old.len()];
         f.read_exact(&mut params)?;
-        let mut w: World =
-            bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(f)).map_err(io::Error::other)?;
+        let mut w: World = bincode::deserialize_from((&head[..]).chain(&params[..]).chain(new).chain(&mut f))
+            .map_err(io::Error::other)?;
         if version < 8 {
             // Затенение подобрано вместе с новыми светом и моторами, а у старого мира они свои:
             // он живёт по прежним законам, пока их не сбросят к умолчанию.
@@ -228,6 +236,27 @@ impl World {
             w.params.retype_cost = 0.0;
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
+        }
+        if version < 10 {
+            w.params.youth = 0;
+            w.params.kin_tolerance = 0.0;
+            w.params.armor_shield = 0.0;
+            w.params.body_plan = 0;
+            w.params.size_advantage = 0.0;
+            w.params.size_saving = 0.0;
+            for c in &mut w.cells {
+                c.slot = NO_SLOT;
+            }
+        } else {
+            let (plans, slots): (Vec<Plan>, Vec<u16>) = bincode::deserialize_from(f).map_err(io::Error::other)?;
+            for (g, plan) in w.genomes.iter_mut().zip(plans) {
+                if let Some(g) = g {
+                    g.g.plan = plan;
+                }
+            }
+            for (c, slot) in w.cells.iter_mut().zip(slots) {
+                c.slot = slot;
+            }
         }
         w.version = SAVE_VERSION;
         Ok(w)
@@ -290,12 +319,17 @@ impl World {
 
     pub fn spawn_random(&mut self) {
         let id = self.next_id();
-        let g = Genome::random(&mut self.rng, id);
+        let mut g = Genome::random(&mut self.rng, id);
+        if self.params.body_plan > 0 {
+            g.plan = Plan::random(&mut self.rng, self.params.body_plan as usize);
+        }
+        let planned = g.plan.0.first().map(|s| s.kind);
         let gi = self.add_genome(g);
         let w = self.params.world_size;
         let pos = Vec2::new(self.rng.range(0.0, w), self.rng.range(0.0, w));
         let dir = Vec2::from_angle(self.rng.range(0.0, 2.0 * PI));
-        let kind = if self.rng.chance(0.6) { CellType::Photo } else { CellType::Stem };
+        let any = if self.rng.chance(0.6) { CellType::Photo } else { CellType::Stem };
+        let kind = planned.unwrap_or(any);
         let max_age = self.random_max_age();
         self.stats.energy.spawn_in += 1.0;
         self.alloc_cell(Cell {
@@ -433,7 +467,8 @@ impl World {
         self.stats.energy.divide_out += divide_cost as f64;
         if spore {
             let id = self.next_id();
-            let g = self.genomes[gi as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
+            let mut g = self.genomes[gi as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
+            g.plan = Plan::default();
             let ngi = self.add_genome(g);
             self.stats.spores += 1;
             self.alloc_cell(Cell {
@@ -462,6 +497,7 @@ impl World {
                 morpho,
                 organism,
                 org_size: org_size + 1,
+                slot: NO_SLOT,
                 ..Default::default()
             });
             let m = &mut self.cells[i];
@@ -519,7 +555,8 @@ impl World {
         let shift = dirv * (back + self.cells[mother].radius() * 2.4);
 
         let id = self.next_id();
-        let g = self.genomes[self.cells[mother].genome as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
+        let mut g = self.genomes[self.cells[mother].genome as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
+        g.plan = Plan::default();
         let genome = self.add_genome(g);
         self.stats.spores += 1;
         let mut children = Vec::with_capacity(donors.len());
@@ -555,6 +592,215 @@ impl World {
             self.cells[ca].org_size = children.len() as u32;
             for b in a + 1..children.len() {
                 if self.cells[donors[a]].bonds.iter().any(|x| x.idx as usize == donors[b]) {
+                    self.try_bond(ca, children[b]);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ тело по чертежу
+
+    /// Растёт ли клетка по чертежу.
+    fn is_planned(&self, c: &Cell) -> bool {
+        self.params.body_plan > 0 && c.slot != NO_SLOT && !self.genome(c.genome).plan.0.is_empty()
+    }
+
+    /// Геномам без чертежа (мир начат по прежним законам) он снимается с живого тела.
+    fn adopt_plans(&mut self) {
+        let max = self.params.body_plan as usize;
+        let world = self.params.world_size;
+        for i in 0..self.cells.len() {
+            if self.cells[i].alive && self.genome(self.cells[i].genome).plan.0.is_empty() {
+                self.cells[i].slot = NO_SLOT;
+            }
+        }
+        for root in 0..self.cells.len() {
+            let c = &self.cells[root];
+            if !c.alive || !self.genome(c.genome).plan.0.is_empty() {
+                continue;
+            }
+            let gi = c.genome;
+            let (plan, body) = Plan::from_body(root, c.kind, max, |i| {
+                let ci = &self.cells[i];
+                let near = |b: &CellRef| {
+                    let o = &self.cells[b.idx as usize];
+                    (b.idx as usize, o.kind, wrap_delta(o.pos - ci.pos, world))
+                };
+                ci.bonds.iter().map(near).collect()
+            });
+            for (k, &i) in body.iter().enumerate() {
+                self.cells[i].slot = k as u16;
+            }
+            self.genomes[gi as usize].as_mut().expect("live genome").g.plan = plan;
+        }
+    }
+
+    /// Поворот тела относительно чертежа, оценённый по соседям клетки `i`.
+    fn heading(&self, i: usize) -> Vec2 {
+        let c = &self.cells[i];
+        let plan = &self.genome(c.genome).plan.0;
+        let mut sum = Vec2::ZERO;
+        for b in &c.bonds {
+            let o = &self.cells[b.idx as usize];
+            if o.slot != NO_SLOT {
+                let want = plan[o.slot as usize].pos() - plan[c.slot as usize].pos();
+                let have = wrap_delta(o.pos - c.pos, self.params.world_size);
+                sum += Vec2::new(want.dot(have), want.perp_dot(have));
+            }
+        }
+        sum.try_normalize().unwrap_or(c.dir)
+    }
+
+    /// Рост и размножение тел с чертежом. Пока в теле есть пустые места, клетки заполняют их
+    /// (так же зарастают раны), а взрослое, полное тело отпускает споры.
+    fn grow_bodies(&mut self, ready: &[usize]) {
+        // Кто занимает места каждого тела; ключ — геном: один геном — один организм.
+        let mut bodies: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &i in ready {
+            let gi = self.cells[i].genome;
+            bodies.entry(gi).or_insert_with(|| vec![u32::MAX; self.genome(gi).plan.0.len()]);
+        }
+        for (i, c) in self.cells.iter().enumerate() {
+            if c.alive && c.slot != NO_SLOT {
+                if let Some(b) = bodies.get_mut(&c.genome) {
+                    b[c.slot as usize] = i as u32;
+                }
+            }
+        }
+        for &i in ready {
+            if self.alive_count >= self.params.max_cells {
+                break;
+            }
+            if !self.can_divide(&self.cells[i]) {
+                continue;
+            }
+            let body = bodies.get_mut(&self.cells[i].genome).expect("collected above");
+            let plan = &self.genome(self.cells[i].genome).plan.0;
+            let here = plan[self.cells[i].slot as usize];
+            let empty = |k: &usize| body[*k] == u32::MAX;
+            if let Some(k) = (0..plan.len()).filter(empty).find(|&k| plan[k].touches(here)) {
+                if let Some(child) = self.grow_slot(i, k, body) {
+                    body[k] = child;
+                }
+            } else if !(0..plan.len()).any(|k| empty(&k)) {
+                let members: Vec<usize> = body.iter().map(|&m| m as usize).collect();
+                self.release_spore(i, &members);
+            }
+        }
+    }
+
+    /// Клетка `i` делится, дочь занимает место `k` и связывается со всеми соседями по чертежу.
+    fn grow_slot(&mut self, i: usize, k: usize, body: &[u32]) -> Option<u32> {
+        let world = self.params.world_size;
+        let e_child = (self.cells[i].energy - self.params.divide_cost) * 0.5;
+        if e_child <= 0.05 {
+            return None;
+        }
+        let max_age = self.random_max_age();
+        let heading = self.heading(i);
+        let c = &self.cells[i];
+        let plan = &self.genome(c.genome).plan.0;
+        let slot = plan[k];
+        let dirv = heading.rotate(slot.pos() - plan[c.slot as usize].pos()).normalize();
+        let near: Vec<usize> = (0..plan.len())
+            .filter(|&n| body[n] != u32::MAX && plan[n].touches(slot))
+            .map(|n| body[n] as usize)
+            .collect();
+        let child = Cell {
+            genome: c.genome,
+            pos: (c.pos + dirv * c.radius() * 1.6).rem_euclid(Vec2::splat(world)),
+            vel: c.vel,
+            dir: heading,
+            out_dir: dirv,
+            kind: slot.kind,
+            energy: e_child,
+            max_age,
+            adhesion: 1.0,
+            memory: c.memory,
+            morpho: c.morpho,
+            organism: c.organism,
+            org_size: c.org_size + 1,
+            slot: k as u16,
+            ..Default::default()
+        };
+        let m = &mut self.cells[i];
+        m.energy = e_child;
+        m.last_division = m.age;
+        self.stats.energy.divide_out += self.params.divide_cost as f64;
+        let child = self.alloc_cell(child).idx;
+        self.try_bond(i, child as usize);
+        for j in near {
+            let gap = wrap_delta(self.cells[j].pos - self.cells[child as usize].pos, world).length();
+            if gap < SPACING * 2.0 {
+                self.try_bond(j, child as usize);
+            }
+        }
+        Some(child)
+    }
+
+    /// Взрослое тело `members` отпускает спору: первые места чертежа с мутировавшим геномом.
+    /// Каждую клетку споры оплачивает одна из самых сытых клеток тела, как при обычном делении.
+    fn release_spore(&mut self, i: usize, members: &[usize]) {
+        let p = self.params.clone();
+        let mut donors = members.to_vec();
+        donors.sort_by(|&a, &b| self.cells[b].energy.total_cmp(&self.cells[a].energy).then(a.cmp(&b)));
+        let seed_size = (members.len() as f32 * p.birth_share).ceil() as usize;
+        donors.truncate(seed_size.max(1));
+        let need = (p.divide_energy * 0.5).max(p.divide_cost + 0.1);
+        if donors.iter().any(|&d| self.cells[d].energy < need) {
+            return;
+        }
+        let id = self.next_id();
+        let parent = self.cells[i].genome as usize;
+        let mut g = self.genomes[parent].as_ref().expect("live genome").g.mutated(&mut self.rng, id);
+        if self.rng.chance(p.plan_mutation) {
+            g.plan.mutate(&mut self.rng, p.body_plan as usize);
+        }
+        donors.truncate(g.plan.0.len());
+        let seed: Vec<Slot> = g.plan.0[..donors.len()].to_vec();
+        let genome = self.add_genome(g);
+        self.stats.spores += 1;
+
+        let world = p.world_size;
+        let c = &self.cells[i];
+        let (origin, dirv) = (c.pos, c.out_dir.try_normalize().unwrap_or(c.dir));
+        let heading = Vec2::from_angle(c.div_angle).rotate(self.heading(i));
+        // Спора появляется снаружи: за самой дальней клеткой тела в эту сторону.
+        let front =
+            members.iter().map(|&m| wrap_delta(self.cells[m].pos - origin, world).dot(dirv)).fold(0.0, f32::max);
+        let rel: Vec<Vec2> = seed.iter().map(|s| heading.rotate(s.pos())).collect();
+        let back = rel.iter().map(|r| -r.dot(dirv)).fold(0.0, f32::max);
+        let base = origin + dirv * (front + back + SPACING * 1.2);
+
+        let mut children = Vec::with_capacity(seed.len());
+        for (k, &d) in donors.iter().enumerate() {
+            let max_age = self.random_max_age();
+            let m = &mut self.cells[d];
+            m.energy = (m.energy - p.divide_cost) * 0.5;
+            m.last_division = m.age;
+            let energy = m.energy;
+            self.stats.energy.divide_out += p.divide_cost as f64;
+            let child = Cell {
+                genome,
+                pos: (base + rel[k]).rem_euclid(Vec2::splat(world)),
+                vel: dirv * 1.5,
+                dir: heading,
+                out_dir: rel[k].try_normalize().unwrap_or(dirv),
+                kind: seed[k].kind,
+                energy,
+                max_age,
+                adhesion: 1.0,
+                slot: k as u16,
+                ..Default::default()
+            };
+            children.push(self.alloc_cell(child).idx as usize);
+        }
+        let organism = *children.iter().min().expect("at least one cell") as u32;
+        for (a, &ca) in children.iter().enumerate() {
+            self.cells[ca].organism = organism;
+            self.cells[ca].org_size = children.len() as u32;
+            for b in a + 1..children.len() {
+                if seed[a].touches(seed[b]) {
                     self.try_bond(ca, children[b]);
                 }
             }
@@ -763,6 +1009,7 @@ impl World {
                             && c.bonds.len() < p.max_bonds
                             && o.bonds.len() < p.max_bonds
                             && !c.bonds.iter().any(|b| b.idx == j)
+                            && self.may_stick(c, o)
                         {
                             bond = Some(j);
                         }
@@ -832,18 +1079,41 @@ impl World {
         }
     }
 
+    /// Слипаются ли соприкоснувшиеся клетки одного тела. По чертежу — только соседние места,
+    /// иначе изогнувшееся тело склеилось бы в ком и потеряло форму.
+    fn may_stick(&self, a: &Cell, b: &Cell) -> bool {
+        if self.params.body_plan == 0 {
+            return true;
+        }
+        let plan = &self.genome(a.genome).plan.0;
+        match (plan.get(a.slot as usize), plan.get(b.slot as usize)) {
+            (Some(x), Some(y)) => x.touches(*y),
+            _ => plan.is_empty(),
+        }
+    }
+
     fn apply_bite(&mut self, i: usize, j: usize, amount: f32, p: &Params) {
         if !self.cells[i].alive || !self.cells[j].alive {
             return;
         }
         let mut amt = amount;
-        if self.cells[j].kind == CellType::Armor {
-            amt *= 1.0 - p.armor_protection;
-        }
+        // Броня держит укус сама и прикрывает соседей, с которыми связана: оболочка из брони — это форма тела,
+        // которая защищает всё, что под ней.
+        let cover = if self.cells[j].kind == CellType::Armor {
+            1.0
+        } else {
+            let plates =
+                self.cells[j].bonds.iter().filter(|b| self.cells[b.idx as usize].kind == CellType::Armor).count();
+            (plates as f32 * p.armor_shield).min(1.0)
+        };
+        amt *= 1.0 - p.armor_protection * cover;
         // Крупный организм труднее прокусить: одиночка получает укус целиком,
         // организм из 10 клеток (при size_protection = 1) — втрое слабее, из 100 — в 5.6 раза.
         let size = self.cells[j].org_size.max(1) as f32;
         amt /= 1.0 + p.size_protection * size.ln();
+        // Гонка размеров: важно, кто из двоих крупнее.
+        let biter = self.cells[i].org_size.max(1) as f32;
+        amt *= (biter / size).powf(p.size_advantage).clamp(0.25, 4.0);
         amt = amt.min(self.cells[j].energy.max(0.0));
         if amt <= 0.0 {
             return;
@@ -866,14 +1136,26 @@ impl World {
         // Суммарный «аппетит» клеток в каждой ячейке питательных веществ: если клеток много,
         // ячейка делится между ними пропорционально, а не уходит в минус.
         let mut demand = vec![0f32; nn * nn];
+        // То же, но от клеток одного тела: (ячейка, организм) → своё. Они друг другу не соперники.
+        let mut own_photo: HashMap<(u32, u32), u16> = HashMap::new();
+        let mut own_demand: HashMap<(u32, u32), f32> = HashMap::new();
         for c in &self.cells {
             if !c.alive {
                 continue;
             }
+            let kin = p.kin_tolerance > 0.0 && c.org_size > 1;
             if c.kind == CellType::Photo {
-                photo[self.light.index(c.pos)] += 1;
+                let li = self.light.index(c.pos);
+                photo[li] += 1;
+                if kin {
+                    *own_photo.entry((li as u32, c.organism)).or_default() += 1;
+                }
             }
-            demand[self.nutrients.index(c.pos)] += absorb_rate(c.kind, p);
+            let ni = self.nutrients.index(c.pos);
+            demand[ni] += absorb_rate(c.kind, p);
+            if kin {
+                *own_demand.entry((ni as u32, c.organism)).or_default() += absorb_rate(c.kind, p);
+            }
         }
         // Параллельно: доход/расход; поглощение из сетки считается по снимку и вычитается потом.
         let flows: Vec<EnergyFlow> = {
@@ -895,15 +1177,23 @@ impl World {
                     if c.kind == CellType::Mouth {
                         cost += p.bite_cost * sigmoid(4.0 * c.act);
                     }
+                    cost /= (c.org_size.max(1) as f32).powf(p.size_saving);
                     let mut photo_gain = 0.0;
                     if c.kind == CellType::Photo {
-                        let n = photo[light.index(c.pos)].max(1) as f32;
-                        let share = (p.light_cap_per_cell / n).min(1.0).powf(p.shading);
+                        let li = light.index(c.pos);
+                        let n = photo[li].max(1) as f32;
+                        // Свет ячейки делят все, но сверх того толпа теряет его только из-за чужих.
+                        let own = own_photo.get(&(li as u32, c.organism)).map_or(1.0, |&k| k as f32);
+                        let rivals = n - (own - 1.0).max(0.0) * p.kin_tolerance;
+                        let share = (p.light_cap_per_cell / n).min(1.0)
+                            * (p.light_cap_per_cell / rivals).min(1.0).powf(p.shading - 1.0);
                         photo_gain = light.sample(c.pos) * p.light_gain * share;
                     }
                     let ni = nutrients.index(c.pos);
                     let share = absorb_rate(c.kind, p) / demand[ni].max(1.0);
-                    let eaters = demand[ni] / p.mouth_absorb_rate.max(1e-6);
+                    let mine = absorb_rate(c.kind, p);
+                    let own = own_demand.get(&(ni as u32, c.organism)).map_or(mine, |&d| d);
+                    let eaters = (demand[ni] - (own - mine).max(0.0) * p.kin_tolerance) / p.mouth_absorb_rate.max(1e-6);
                     let crowding = (1.5 / eaters).min(1.0).powf(p.eat_crowding);
                     let got = nutrients.data[ni].max(0.0) * share * crowding;
                     let raw = c.energy + photo_gain + got - cost;
@@ -937,7 +1227,19 @@ impl World {
         });
     }
 
+    /// Готова ли клетка делиться: хочет, сыта и отдохнула от прошлого деления.
+    fn can_divide(&self, c: &Cell) -> bool {
+        let p = &self.params;
+        c.alive
+            && c.want_divide > 0.5
+            && c.energy > p.divide_energy
+            && c.age.saturating_sub(c.last_division) >= p.divide_cooldown
+    }
+
     fn development_pass(&mut self, p: &Params) {
+        if p.body_plan > 0 {
+            self.adopt_plans();
+        }
         let tick = self.tick;
         let morphos: Vec<[f32; MORPHO]> = self.cells.iter().map(|c| c.morpho).collect();
         let outs: Vec<[f32; GRN_OUT]> = (0..self.cells.len())
@@ -991,14 +1293,21 @@ impl World {
             c.want_divide = sigmoid(o[O_DIVIDE]);
             c.want_spore = sigmoid(o[O_SPORE]);
             c.div_angle = o[O_ANGLE].tanh() * PI;
-            if c.age < p.differentiation_age {
+            // Место в чертеже задаёт тип раз и навсегда, а тело не рассыпается само.
+            let has_plan = !genomes[c.genome as usize].as_ref().unwrap().g.plan.0.is_empty();
+            let planned = p.body_plan > 0 && has_plan && c.slot != NO_SLOT;
+            if planned {
+                c.adhesion = 1.0;
+            }
+            if c.age < p.differentiation_age && !planned {
                 let logits = &o[O_TYPE..O_TYPE + NUM_TYPES];
                 let (best, bv) = logits
                     .iter()
                     .enumerate()
                     .fold((0, f32::MIN), |acc, (k, &v)| if v > acc.1 { (k, v) } else { acc });
                 // Переучиваться может только клетка, которой есть чем заплатить (см. `retype_cost`).
-                let affordable = c.kind == CellType::Stem || c.energy > p.retype_cost;
+                let free = c.kind == CellType::Stem || c.age < p.youth;
+                let affordable = free || c.energy > p.retype_cost;
                 if best != c.kind as usize && bv > logits[c.kind as usize] + 0.3 && affordable {
                     c.kind = CellType::from_index(best);
                     // Нейрон, ставший другим типом, мог набрать входов больше лимита нового типа:
@@ -1013,7 +1322,7 @@ impl World {
         });
         for (i, &old) in old_kinds.iter().enumerate() {
             if self.cells[i].alive && self.cells[i].kind != old {
-                if old != CellType::Stem {
+                if old != CellType::Stem && self.cells[i].age >= p.youth {
                     let pos = self.cells[i].pos;
                     self.cells[i].energy -= p.retype_cost;
                     self.nutrients.add(pos, p.retype_cost);
@@ -1027,6 +1336,7 @@ impl World {
             let c = &self.cells[i];
             if c.alive
                 && c.adhesion < 0.2
+                && !self.is_planned(c)
                 && !c.bonds.is_empty()
                 && c.energy > p.detach_cost
                 && hash01(tick ^ 0x5bd1_e995, i as u64) < p.detach_chance
@@ -1042,19 +1352,19 @@ impl World {
             }
         }
         // Деление.
-        let ready = |c: &Cell| {
-            c.alive
-                && c.want_divide > 0.5
-                && c.energy > p.divide_energy
-                && c.age.saturating_sub(c.last_division) >= p.divide_cooldown
-        };
-        let candidates: Vec<usize> = self.cells.iter().enumerate().filter(|(_, c)| ready(c)).map(|(i, _)| i).collect();
+        let candidates: Vec<usize> = (0..self.cells.len()).filter(|&i| self.can_divide(&self.cells[i])).collect();
+        if p.body_plan > 0 {
+            // Клетки вне чертежа доживают своё, не делясь.
+            let planned: Vec<usize> = candidates.into_iter().filter(|&i| self.is_planned(&self.cells[i])).collect();
+            self.grow_bodies(&planned);
+            return;
+        }
         for i in candidates {
             if self.alive_count >= p.max_cells {
                 break;
             }
             // Клетка могла только что отдать дочь в спору соседа.
-            if ready(&self.cells[i]) {
+            if self.can_divide(&self.cells[i]) {
                 self.divide(i);
             }
         }

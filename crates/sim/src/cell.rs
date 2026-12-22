@@ -65,6 +65,10 @@ pub struct Cell {
     /// Для визуализации: последний укус / последнее удаление синапса.
     pub last_bite_tick: u64,
     pub last_prune_tick: u64,
+
+    /// Место в чертеже тела (`plan::NO_SLOT` — вне чертежа). В сейве лежит отдельно, как и чертежи.
+    #[serde(skip)]
+    pub slot: u16,
 }
 
 impl Cell {

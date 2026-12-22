@@ -44,7 +44,7 @@ pub fn setup_camera(mut commands: Commands, sim: Res<SimState>, mut egui_setting
         Bloom { intensity: 0.22, ..Bloom::NATURAL },
         DebandDither::Enabled,
         Transform::from_xyz(w * 0.5, w * 0.5, 0.0),
-        Projection::Orthographic(OrthographicProjection { scale: 1.7, ..OrthographicProjection::default_2d() }),
+        Projection::Orthographic(OrthographicProjection { scale: w * 0.00106, ..OrthographicProjection::default_2d() }),
     ));
 }
 
