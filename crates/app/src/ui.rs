@@ -358,6 +358,10 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.vents, 0..=40).text("жерла (источники пищи)"))
             .on_hover_text("Точечные источники пищи: живут ограниченное время, потом появляются в другом месте.\nВокруг них градиент — пищевые сенсоры могут его найти.");
         ui.add(egui::Slider::new(&mut p.vent_rate, 0.0..=10.0).text("мощность жерла"));
+        ui.add(egui::Slider::new(&mut p.vent_spread, 0.0..=400.0).text("разброс пищи у жерла"))
+            .on_hover_text("Радиус круга, по которому жерло рассыпает пищу.\n0 — вся еда в одной точке, и вокруг неё давка.");
+        ui.add(egui::Slider::new(&mut p.eat_crowding, 0.0..=5.0).text("теснота у еды"))
+            .on_hover_text("Насколько труднее есть в толпе: несъеденная пища расплывается вокруг.");
         ui.add(egui::Slider::new(&mut p.vent_life, 1000..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
         ui.add(egui::Slider::new(&mut p.vent_speed, 0.0..=1.0).text("скорость жерл"))
             .on_hover_text("Насколько быстро источники пищи плывут по миру (px за тик, у каждого немного своя).\n0 — стоят на месте.");
@@ -368,6 +372,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Сколько энергии теряет клетка, отрываясь от организма. 0 — рассыпаться можно бесплатно.");
         ui.add(egui::Slider::new(&mut p.detach_chance, 0.005..=1.0).logarithmic(true).text("лёгкость отрыва"))
             .on_hover_text("1 — клетка отрывается, как только захотела; меньше — должна хотеть этого долго.");
+        ui.add(egui::Slider::new(&mut p.retype_cost, 0.0..=2.0).text("цена смены профессии"))
+            .on_hover_text("Сколько энергии теряет клетка, меняя тип. Стволовая специализируется бесплатно.\n0 — молодые клетки мечутся между типами, и мотор то и дело превращается в рот.");
         ui.add(egui::Slider::new(&mut p.spore_size, 1..=12).text("клеток в споре, до"))
             .on_hover_text("Спора уносит с собой копии соседних клеток с их типами, например сенсор вместе с мотором.\nТочный размер решает геном. 1 — всегда одна клетка, тело собирается с нуля.");
         ui.separator();

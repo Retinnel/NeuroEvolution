@@ -106,23 +106,37 @@ pub struct Params {
     /// Взаимное затенение: если фотосинтетиков в ячейке в k раз больше `light_cap_per_cell`, каждому
     /// достаётся `1 / k^shading` света. 1 — делят поровну; больше — толпа теряет свет и редеет.
     pub shading: f32,
+
+    // Версия 9.
+    /// Энергия, которую теряет специализированная клетка при смене типа (уходит в среду). Стволовая
+    /// клетка специализируется бесплатно. При 0 молодые клетки мечутся между типами.
+    pub retype_cost: f32,
+    /// Давка у еды: если едоков в ячейке в k раз больше полутора ртов, каждый всасывает ещё
+    /// в `k^eat_crowding` раз меньше. Несъеденное расплывается, и сидеть вплотную невыгодно.
+    pub eat_crowding: f32,
+    /// Радиус круга, по которому жерло рассыпает пищу, px (гуще к центру). 0 — пятно 3×3 ячейки:
+    /// вся еда в одной точке, и едоки сбиваются вокруг неё плотным комом.
+    pub vent_spread: f32,
 }
 
-/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32) и 8 (f32).
+/// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
+/// 9 (3 × f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
 pub const V8_PARAMS_BYTES: usize = 4;
+pub const V9_PARAMS_BYTES: usize = 12;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     match version {
-        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES),
-        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES),
-        6 => Some(V7_PARAMS_BYTES + V8_PARAMS_BYTES),
-        7 => Some(V8_PARAMS_BYTES),
-        8 => Some(0),
+        4 => Some(V5_PARAMS_BYTES + V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
+        5 => Some(V6_PARAMS_BYTES + V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
+        6 => Some(V7_PARAMS_BYTES + V8_PARAMS_BYTES + V9_PARAMS_BYTES),
+        7 => Some(V8_PARAMS_BYTES + V9_PARAMS_BYTES),
+        8 => Some(V9_PARAMS_BYTES),
+        9 => Some(0),
         _ => None,
     }
 }
@@ -224,6 +238,9 @@ scalar_params!(
     motor_fatigue,
     spore_size,
     shading,
+    retype_cost,
+    eat_crowding,
+    vent_spread,
 );
 
 impl Default for Params {
@@ -302,6 +319,10 @@ impl Default for Params {
             spore_size: 4,
 
             shading: 3.0,
+
+            retype_cost: 0.5,
+            eat_crowding: 3.0,
+            vent_spread: 150.0,
         }
     }
 }

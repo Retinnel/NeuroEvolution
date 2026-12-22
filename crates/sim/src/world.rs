@@ -22,7 +22,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 8;
+pub const SAVE_VERSION: u32 = 9;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -223,6 +223,11 @@ impl World {
             // Затенение подобрано вместе с новыми светом и моторами, а у старого мира они свои:
             // он живёт по прежним законам, пока их не сбросят к умолчанию.
             w.params.shading = 1.0;
+        }
+        if version < 9 {
+            w.params.retype_cost = 0.0;
+            w.params.eat_crowding = 0.0;
+            w.params.vent_spread = 0.0;
         }
         w.version = SAVE_VERSION;
         Ok(w)
@@ -898,7 +903,9 @@ impl World {
                     }
                     let ni = nutrients.index(c.pos);
                     let share = absorb_rate(c.kind, p) / demand[ni].max(1.0);
-                    let got = nutrients.data[ni].max(0.0) * share;
+                    let eaters = demand[ni] / p.mouth_absorb_rate.max(1e-6);
+                    let crowding = (1.5 / eaters).min(1.0).powf(p.eat_crowding);
+                    let got = nutrients.data[ni].max(0.0) * share * crowding;
                     let raw = c.energy + photo_gain + got - cost;
                     c.energy = raw.min(p.max_energy);
                     c.age += 1;
@@ -990,7 +997,9 @@ impl World {
                     .iter()
                     .enumerate()
                     .fold((0, f32::MIN), |acc, (k, &v)| if v > acc.1 { (k, v) } else { acc });
-                if best != c.kind as usize && bv > logits[c.kind as usize] + 0.3 {
+                // Переучиваться может только клетка, которой есть чем заплатить (см. `retype_cost`).
+                let affordable = c.kind == CellType::Stem || c.energy > p.retype_cost;
+                if best != c.kind as usize && bv > logits[c.kind as usize] + 0.3 && affordable {
                     c.kind = CellType::from_index(best);
                     // Нейрон, ставший другим типом, мог набрать входов больше лимита нового типа:
                     // оставляем самые сильные.
@@ -1004,6 +1013,11 @@ impl World {
         });
         for (i, &old) in old_kinds.iter().enumerate() {
             if self.cells[i].alive && self.cells[i].kind != old {
+                if old != CellType::Stem {
+                    let pos = self.cells[i].pos;
+                    self.cells[i].energy -= p.retype_cost;
+                    self.nutrients.add(pos, p.retype_cost);
+                }
                 self.rewire(i);
             }
         }
@@ -1209,6 +1223,19 @@ impl World {
                 continue;
             }
             let pos = v.pos;
+            let r = p.vent_spread / cell;
+            if r > 1.5 {
+                let n = r.ceil() as i32;
+                let weight = |dx: i32, dy: i32| (1.0 - (dx * dx + dy * dy) as f32 / (r * r)).max(0.0);
+                let spots = || (-n..=n).flat_map(|dy| (-n..=n).map(move |dx| (dx, dy)));
+                let sum: f32 = spots().map(|(dx, dy)| weight(dx, dy)).sum();
+                for (dx, dy) in spots() {
+                    let q = (pos + Vec2::new(dx as f32, dy as f32) * cell).rem_euclid(Vec2::splat(w));
+                    self.nutrients.add(q, total * weight(dx, dy) / sum);
+                }
+                emitted += total as f64;
+                continue;
+            }
             for dy in -1i32..=1 {
                 for dx in -1i32..=1 {
                     let share = match dx.abs() + dy.abs() {

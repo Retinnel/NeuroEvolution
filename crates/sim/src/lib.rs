@@ -164,6 +164,53 @@ mod tests {
         }
     }
 
+    /// Широкое жерло выдаёт столько же пищи, сколько точечное, но не в одну ячейку.
+    #[test]
+    fn wide_vents_emit_the_same_food() {
+        let mut peaks = Vec::new();
+        for spread in [0.0, 150.0] {
+            let p = Params {
+                vents: 1,
+                vent_life: 100_000,
+                vent_spread: spread,
+                nutrient_regen: 0.0,
+                nutrient_decay: 0.0,
+                nutrient_diffusion: 0.0,
+                initial_cells: 0,
+                min_cells: 0,
+                ..small()
+            };
+            let mut w = World::new(p, 17);
+            let before: f32 = w.nutrients.data.iter().sum();
+            let old = w.nutrients.data.clone();
+            for _ in 0..500 {
+                w.step();
+            }
+            let added = w.nutrients.data.iter().sum::<f32>() - before;
+            assert!(added > 0.0 && (added as f64 - w.stats.energy.vent_in).abs() < 0.01 * added as f64);
+            peaks.push(w.nutrients.data.iter().zip(&old).map(|(a, b)| a - b).fold(0.0, f32::max) / added);
+        }
+        assert!(peaks[1] < peaks[0] * 0.2, "{peaks:?}");
+    }
+
+    /// Смена профессии стоит энергии: клетка без запаса не переучивается, стволовая — бесплатно.
+    #[test]
+    fn retyping_is_paid() {
+        let mut w = World::new(Params { retype_cost: 10.0, ..small() }, 29);
+        let mut specialised = 0;
+        for _ in 0..600 {
+            let before: Vec<_> = w.cells.iter().map(|c| (c.alive, c.ver, c.kind)).collect();
+            w.step();
+            for (c, &(alive, ver, kind)) in w.cells.iter().zip(&before) {
+                if alive && c.alive && c.ver == ver && c.kind != kind {
+                    assert_eq!(kind, CellType::Stem, "переучилась в {:?}", c.kind);
+                    specialised += 1;
+                }
+            }
+        }
+        assert!(specialised > 0);
+    }
+
     #[test]
     fn nutrients_never_negative() {
         let mut w = World::new(small(), 9);
@@ -173,10 +220,10 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–7 (без последних параметров `Params`) открываются с их умолчаниями.
+    /// Сохранения версий 4–8 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
     #[test]
     fn loads_old_saves() {
-        for version in [4, 5, 6, 7] {
+        for version in [4, 5, 6, 7, 8] {
             loads_old_save(version);
         }
     }
@@ -186,7 +233,13 @@ mod tests {
         for _ in 0..200 {
             w.step();
         }
-        w.params.shading = 1.0; // старые миры остаются без затенения
+        // Новые законы старым мирам не навязываются.
+        if version < 8 {
+            w.params.shading = 1.0;
+        }
+        w.params.retype_cost = 0.0;
+        w.params.eat_crowding = 0.0;
+        w.params.vent_spread = 0.0;
         let mut bytes = bincode::serialize(&w).unwrap();
         let end = 4 + bincode::serialized_size(&w.params).unwrap() as usize;
         bytes.drain(end - params::missing_params_bytes(version).unwrap()..end);
