@@ -411,6 +411,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.size_saving, 0.0..=0.6).text("экономия крупного тела"))
             .on_hover_text("Насколько меньше энергии тратит клетка в большом теле. В природе около 0.25.");
         ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=10.0).text("сила моторов"));
+        ui.add(egui::Slider::new(&mut p.streamline, 0.0..=1.0).text("обтекаемость"))
+            .on_hover_text("Насколько легче крупному телу скользить в воде. 0 — чем больше тело, тем оно медленнее.");
         ui.add(egui::Slider::new(&mut p.motor_wobble, 0.0..=3.0).text("рыскание"))
             .on_hover_text("Насколько случайно мотор меняет курс при слабом сигнале. На сильном он всегда толкает прямо.");
         ui.add(egui::Slider::new(&mut p.motor_act_cost, 0.0..=0.02).text("цена движения"))

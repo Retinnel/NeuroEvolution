@@ -221,7 +221,7 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–10 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
+    /// Сохранения версий 4–11 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
     #[test]
     fn loads_old_saves() {
         for version in 4..world::SAVE_VERSION {
@@ -243,9 +243,12 @@ mod tests {
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
         }
-        w.params.scent_range = 0.0;
-        w.params.motor_wobble = 0.0;
-        w.params.blood_flow = 0.0;
+        w.params.streamline = 0.0;
+        if version < 11 {
+            w.params.scent_range = 0.0;
+            w.params.motor_wobble = 0.0;
+            w.params.blood_flow = 0.0;
+        }
         if version < 10 {
             w.params.youth = 0;
             w.params.kin_tolerance = 0.0;
@@ -464,6 +467,26 @@ mod tests {
             spread[k] = e.iter().fold(f32::MIN, |a, &b| a.max(b)) - e.iter().fold(f32::MAX, |a, &b| a.min(b));
         }
         assert!(spread[0] < 0.1 && spread[0] < spread[1] * 0.5, "разброс сытости {spread:?}");
+    }
+
+    /// Обтекаемость: тот же мотор разгоняет тело сильнее, чем если бы каждая клетка тормозила отдельно.
+    #[test]
+    fn streamlined_bodies_swim_faster() {
+        let mut path = [0.0f32; 2];
+        for (k, streamline) in [0.5, 0.0].into_iter().enumerate() {
+            let mut w = lone_body(&FISH, 1600.0);
+            w.params.max_cells = FISH.len();
+            w.params.motor_wobble = 0.0;
+            w.params.streamline = streamline;
+            w.genomes[0].as_mut().unwrap().g.bias[CellType::Motor as usize] = 2.0;
+            feed(&mut w, 600);
+            assert_eq!(w.alive_count, FISH.len());
+            for _ in 0..200 {
+                w.step();
+                path[k] += w.cells.iter().filter(|c| c.alive).map(|c| c.vel).sum::<Vec2>().length();
+            }
+        }
+        assert!(path[0] > path[1] * 1.3, "ход с обтекаемостью и без: {path:?}");
     }
 
     /// Простейшее зрячее тело (сенсор рядом с мотором) по запаху доплывает до далёкой еды, а без запаха нет.

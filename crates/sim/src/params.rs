@@ -155,10 +155,16 @@ pub struct Params {
     /// голодное тело первыми теряло мотор и глаз (сами они не едят), то есть слепло именно тогда,
     /// когда пора искать новую еду. С ним тело живёт и умирает целиком, и отбор идёт по телам.
     pub blood_flow: f32,
+
+    // Версия 12.
+    /// Обтекаемость: вода тормозит тело целиком в `размер^k` раз слабее, чем столько же клеток поодиночке,
+    /// потому что трётся о поверхность, а не об объём. При 0 крупное тело тем медленнее, чем оно больше:
+    /// до новой еды оно не успевало доплыть, и ни глаза, ни мозг ему были не нужны.
+    pub streamline: f32,
 }
 
 /// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
-/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32).
+/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32), 12 (f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
@@ -166,12 +172,13 @@ pub const V8_PARAMS_BYTES: usize = 4;
 pub const V9_PARAMS_BYTES: usize = 12;
 pub const V10_PARAMS_BYTES: usize = 32;
 pub const V11_PARAMS_BYTES: usize = 12;
+pub const V12_PARAMS_BYTES: usize = 4;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     // Сколько байт добавила каждая версия, начиная с пятой.
-    const ADDED: [usize; 7] = [
+    const ADDED: [usize; 8] = [
         V5_PARAMS_BYTES,
         V6_PARAMS_BYTES,
         V7_PARAMS_BYTES,
@@ -179,6 +186,7 @@ pub fn missing_params_bytes(version: u32) -> Option<usize> {
         V9_PARAMS_BYTES,
         V10_PARAMS_BYTES,
         V11_PARAMS_BYTES,
+        V12_PARAMS_BYTES,
     ];
     let known = (version as usize).checked_sub(4)?;
     Some(ADDED.get(known..)?.iter().sum())
@@ -295,6 +303,7 @@ scalar_params!(
     scent_range,
     motor_wobble,
     blood_flow,
+    streamline,
 );
 
 impl Default for Params {
@@ -392,6 +401,8 @@ impl Default for Params {
             scent_range: 250.0,
             motor_wobble: 2.0,
             blood_flow: 0.2,
+
+            streamline: 0.5,
         }
     }
 }

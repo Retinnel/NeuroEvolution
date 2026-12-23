@@ -24,7 +24,7 @@ use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 11;
+pub const SAVE_VERSION: u32 = 12;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -236,6 +236,9 @@ impl World {
             w.params.retype_cost = 0.0;
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
+        }
+        if version < 12 {
+            w.params.streamline = 0.0;
         }
         if version < 11 {
             w.params.scent_range = 0.0;
@@ -998,6 +1001,21 @@ impl World {
         });
     }
 
+    /// Ход, который тело сохраняет за тик сверх обычного для клетки (`streamline`); номер — организм.
+    /// Общая скорость тела гаснет в `размер^streamline` раз медленнее, а внутренние колебания как раньше.
+    fn body_drift(&self, p: &Params) -> Vec<Vec2> {
+        if p.streamline <= 0.0 {
+            return Vec::new();
+        }
+        let mut body = vec![(Vec2::ZERO, 0f32); self.cells.len()];
+        for c in self.cells.iter().filter(|c| c.alive) {
+            let b = &mut body[c.organism as usize];
+            *b = (b.0 + c.vel, b.1 + 1.0);
+        }
+        let kept = |n: f32| (1.0 - p.inertia) * (1.0 - n.powf(-p.streamline));
+        body.into_iter().map(|(sum, n)| if n > 1.0 { sum / n * kept(n) } else { Vec2::ZERO }).collect()
+    }
+
     fn physics_pass(&mut self, p: &Params) {
         let w = p.world_size;
         let tick = self.tick;
@@ -1005,6 +1023,7 @@ impl World {
             let cells = &self.cells;
             let grid = &self.grid;
             let lite = &self.lite;
+            let drift = self.body_drift(p);
             (0..cells.len())
                 .into_par_iter()
                 .map(|i| {
@@ -1080,7 +1099,8 @@ impl World {
                         f -= Vec2::from_angle(aim).rotate(out_dir) * c.act * p.motor_force;
                     }
                     f += Vec2::new(hash_signed(tick, 2 * i as u64), hash_signed(tick, 2 * i as u64 + 1)) * p.brownian;
-                    let mut vel = c.vel * p.inertia + f * p.mobility;
+                    let glide = drift.get(c.organism as usize).copied().unwrap_or_default();
+                    let mut vel = c.vel * p.inertia + glide + f * p.mobility;
                     let sp = vel.length();
                     if sp > p.max_speed {
                         vel *= p.max_speed / sp;
