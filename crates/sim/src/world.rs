@@ -629,6 +629,9 @@ impl World {
         // Сдвиг, при котором даже самая задняя дочь оказывается впереди матери.
         let back = rel.iter().map(|r| -r.dot(dirv)).fold(0.0, f32::max);
         let shift = dirv * (back + self.cells[mother].radius() * 2.4);
+        if donors.iter().any(|&d| !self.can_pass(self.cells[d].pos, self.cells[d].pos + shift)) {
+            return;
+        }
 
         let id = self.next_id();
         let mut g = self.genomes[self.cells[mother].genome as usize].as_ref().unwrap().g.mutated(&mut self.rng, id);
@@ -841,6 +844,17 @@ impl World {
         Some(child)
     }
 
+    /// Можно ли попасть из `from` в `to` по прямой, не задев камня, и поместится ли там клетка.
+    fn can_pass(&self, from: Vec2, to: Vec2) -> bool {
+        if self.walls.is_empty() {
+            return true;
+        }
+        let way = to - from;
+        let steps = (way.length() / 6.0).ceil().max(1.0) as i32;
+        self.walls.distance(to) > 6.0
+            && (1..steps).all(|k| self.walls.distance(from + way * (k as f32 / steps as f32)) > 2.0)
+    }
+
     /// Взрослое тело `members` отпускает спору: первые места чертежа с мутировавшим геномом.
     /// Каждую клетку споры оплачивает одна из самых сытых клеток тела, как при обычном делении.
     fn release_spore(&mut self, i: usize, members: &[usize]) {
@@ -870,19 +884,29 @@ impl World {
         }
         donors.truncate(g.plan.0.len());
         let seed: Vec<Slot> = g.plan.0[..donors.len()].to_vec();
-        let genome = self.add_genome(g);
-        self.stats.spores += 1;
 
         let world = p.world_size;
         let c = &self.cells[i];
-        let (origin, dirv) = (c.pos, c.out_dir.try_normalize().unwrap_or(c.dir));
+        let (origin, out) = (c.pos, c.out_dir.try_normalize().unwrap_or(c.dir));
         let heading = Vec2::from_angle(c.div_angle).rotate(self.heading(i));
-        // Спора появляется снаружи: за самой дальней клеткой тела в эту сторону.
-        let front =
-            members.iter().map(|&m| wrap_delta(self.cells[m].pos - origin, world).dot(dirv)).fold(0.0, f32::max);
         let rel: Vec<Vec2> = seed.iter().map(|s| heading.rotate(s.pos())).collect();
-        let back = rel.iter().map(|r| -r.dot(dirv)).fold(0.0, f32::max);
-        let base = origin + dirv * (front + back + SPACING * 1.2);
+        // Спора появляется снаружи: за самой дальней клеткой тела в эту сторону. Если там камень, тело
+        // пробует другие стороны: раньше часть детёныша рождалась в стене или за ней и погибала.
+        let spot = [0.0, 1.0, -1.0, 2.0, -2.0, 3.0, -3.0, 4.0].into_iter().find_map(|k: f32| {
+            let dirv = Vec2::from_angle(k * PI / 4.0).rotate(out);
+            let front =
+                members.iter().map(|&m| wrap_delta(self.cells[m].pos - origin, world).dot(dirv)).fold(0.0, f32::max);
+            let back = rel.iter().map(|r| -r.dot(dirv)).fold(0.0, f32::max);
+            let base = origin + dirv * (front + back + SPACING * 1.2);
+            rel.iter().all(|r| self.can_pass(origin, base + *r)).then_some((dirv, base))
+        });
+        let Some((dirv, base)) = spot else {
+            // Вокруг один камень: клетка отдохнёт и попробует позже.
+            self.cells[i].last_division = self.cells[i].age;
+            return;
+        };
+        let genome = self.add_genome(g);
+        self.stats.spores += 1;
 
         let mut children = Vec::with_capacity(seed.len());
         for (k, &d) in donors.iter().enumerate() {

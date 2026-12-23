@@ -665,6 +665,41 @@ mod tests {
         assert!(largest >= 12, "чертежи не растут: {largest}");
     }
 
+    /// У стены потомство рождается целиком по одну сторону камня с родителем.
+    #[test]
+    fn spores_are_not_born_through_walls() {
+        let mut born = 0;
+        for turn in 0..8 {
+            let mut w = lone_body(&FISH, 600.0);
+            w.params.max_cells = FISH.len();
+            w.params.max_age = 1_000_000;
+            feed(&mut w, 600);
+            // Стена поперёк всего мира вплотную к телу и вторая — на другой стороне тора, чтобы не обойти.
+            let angle = Vec2::from_angle(turn as f32 * 0.8);
+            let first = w.cells[0].pos;
+            for c in w.cells.iter_mut().filter(|c| c.alive) {
+                c.pos = Vec2::splat(300.0) + angle.rotate(wrap_delta(c.pos - first, 600.0));
+                c.vel = Vec2::ZERO;
+            }
+            let low = w.cells.iter().filter(|c| c.alive).map(|c| c.pos.y).fold(f32::MAX, f32::min);
+            let wall = |y: f32| walls::Wall { a: Vec2::new(0.0, y), b: Vec2::new(599.0, y) };
+            let floor = low - 6.0 - walls::WALL_RADIUS;
+            let p = w.params.clone();
+            w.walls.set(vec![wall(floor), wall(floor + 300.0)], &p);
+            w.params.max_cells = FISH.len() * 3;
+            for _ in 0..200 {
+                w.cells.iter_mut().for_each(|c| c.energy = 2.9);
+                w.step();
+                for c in w.cells.iter().filter(|c| c.alive) {
+                    let above = wrap_delta(c.pos - Vec2::new(c.pos.x, floor), 600.0).y;
+                    assert!(above > 0.0 && w.walls.distance(c.pos) > 0.0, "клетка за стеной: {above}");
+                }
+            }
+            born += w.stats.spores;
+        }
+        assert!(born >= 8, "потомков {born}");
+    }
+
     /// Мир прежних законов, которому включили чертежи: они снимаются с живых тел.
     #[test]
     fn old_bodies_get_a_plan() {
