@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::brain::{Brain, EYE_CH};
 use crate::cell::{Cell, CellRef, Synapse};
-use crate::field::{compute_light, Field, LightSpot, Vent};
+use crate::field::{compute_light, Chunk, Field, LightSpot, Vent};
 use crate::genome::*;
 use crate::grid::Grid;
 use crate::params::{missing_params_bytes, Params};
@@ -26,7 +26,7 @@ use crate::stats::{Sample, Stats};
 use crate::walls::Walls;
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 13;
+pub const SAVE_VERSION: u32 = 14;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -56,6 +56,9 @@ pub struct World {
     /// Стены. В сейве лежат после мира, вместе с чертежами и мозгами.
     #[serde(skip)]
     pub walls: Walls,
+    /// Куски еды из жерл. В сейве лежат последними.
+    #[serde(skip)]
+    pub chunks: Vec<Chunk>,
     #[serde(skip)]
     grid: Grid,
     /// Время по проходам (мс, сглаженное) — для профилирования.
@@ -168,6 +171,7 @@ impl World {
             vents,
             stats: Stats::default(),
             walls: Walls::default(),
+            chunks: Vec::new(),
             grid: Grid::default(),
             timings: Timings::default(),
             lite: Vec::new(),
@@ -205,11 +209,12 @@ impl World {
             .collect()
     }
 
-    /// Вся энергия мира: живые клетки + питательные вещества.
+    /// Вся энергия мира: живые клетки + питательные вещества + куски еды.
     pub fn total_energy(&self) -> f64 {
         let cells: f64 = self.cells.iter().filter(|c| c.alive).map(|c| c.energy as f64).sum();
         let nutrients: f64 = self.nutrients.data.iter().map(|&v| v as f64).sum();
-        cells + nutrients
+        let chunks: f64 = self.chunks.iter().map(|c| c.food as f64).sum();
+        cells + nutrients + chunks
     }
 
     pub fn nearest_cell(&self, p: Vec2, max_dist: f32) -> Option<u32> {
@@ -244,6 +249,8 @@ impl World {
         let brains: Vec<Brain> =
             self.genomes.iter().map(|g| g.as_ref().map_or_else(Brain::default, |g| g.g.brain.clone())).collect();
         bincode::serialize_into(&mut f, &(brains, &self.walls)).map_err(io::Error::other)?;
+        // Куски еды — с версии 14.
+        bincode::serialize_into(&mut f, &self.chunks).map_err(io::Error::other)?;
         f.flush()
     }
 
@@ -271,6 +278,10 @@ impl World {
             w.params.retype_cost = 0.0;
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
+        }
+        if version < 14 {
+            w.params.chunk_food = 0.0;
+            w.params.armor_skin = 0.0;
         }
         if version < 13 {
             w.params.wall_density = 0.0;
@@ -315,6 +326,9 @@ impl World {
             }
             w.walls = walls;
             w.walls.update(&w.params, &mut w.rng);
+        }
+        if version >= 14 {
+            w.chunks = bincode::deserialize_from(&mut f).map_err(io::Error::other)?;
         }
         w.version = SAVE_VERSION;
         Ok(w)
@@ -382,12 +396,13 @@ impl World {
         let id = self.next_id();
         let mut g = Genome::random(&mut self.rng, id);
         if self.params.body_plan > 0 {
-            g.plan = Plan::random(&mut self.rng, self.params.body_plan as usize);
+            let skin = self.params.armor_skin > 0.0;
+            g.plan = Plan::random(&mut self.rng, self.params.body_plan as usize, skin);
             if self.params.brain_wires > 0 && self.params.body_plan >= 5 && self.rng.chance(0.25) {
                 (g.plan, g.brain) = Brain::helmsman();
                 for _ in 0..self.rng.below(5) {
                     let old = g.plan.clone();
-                    g.plan.mutate(&mut self.rng, self.params.body_plan as usize);
+                    g.plan.mutate(&mut self.rng, self.params.body_plan as usize, skin);
                     g.brain.follow(&old, &g.plan, &mut self.rng);
                     g.brain.mutate(&g.plan, &mut self.rng, self.params.brain_wires as usize);
                 }
@@ -872,7 +887,7 @@ impl World {
         let mut g = self.genomes[parent].as_ref().expect("live genome").g.mutated(&mut self.rng, id);
         if self.rng.chance(p.plan_mutation) {
             let old = g.plan.clone();
-            g.plan.mutate(&mut self.rng, p.body_plan as usize);
+            g.plan.mutate(&mut self.rng, p.body_plan as usize, p.armor_skin > 0.0);
             if p.brain_wires == 0 {
                 g.brain = Brain::default();
             } else if g.brain.fits(&old) {
@@ -1005,7 +1020,7 @@ impl World {
     }
 
     /// Стимулы сенсора: [градиент света, градиент еды, чужие клетки впереди, касание чужих, стена впереди].
-    fn sense(&self, c: &Cell, smells: &[f32], p: &Params) -> [f32; EYE_CH] {
+    fn sense(&self, c: &Cell, smells: &[(Vec2, f32)], p: &Params) -> [f32; EYE_CH] {
         let d = c.out_dir;
         let h = 12.0;
         let s0 = (self.light.sample(c.pos + d * h) - self.light.sample(c.pos - d * h)) * 6.0;
@@ -1035,25 +1050,35 @@ impl World {
         [s0, s1 + self.scent(c.pos, d, smells, p), (ahead * 0.5).min(2.0), touch.min(2.0), wall]
     }
 
-    /// Запах жерл вдоль направления `d`: от −1.5 (тянет сзади) до 1.5 (тянет спереди). Важна доля запаха
-    /// с каждой стороны, а не его сила, поэтому далёкое жерло чуется так же ясно, пока запах вообще есть.
-    fn scent(&self, pos: Vec2, d: Vec2, smells: &[f32], p: &Params) -> f32 {
+    /// Запах еды вдоль направления `d`: от −1.5 (тянет сзади) до 1.5 (тянет спереди). Важна доля запаха
+    /// с каждой стороны, а не его сила, поэтому далёкая еда чуется так же ясно, пока запах вообще есть.
+    fn scent(&self, pos: Vec2, d: Vec2, smells: &[(Vec2, f32)], p: &Params) -> f32 {
         let (mut total, mut along) = (0.0f32, 0.0f32);
-        for (v, smell) in self.vents.iter().zip(smells) {
-            let to = wrap_delta(v.pos - pos, p.world_size);
-            let r = to.length();
+        // Кусков на карте сотни: дальние, от которых запаха меньше 5%, не в счёт.
+        let reach = if p.chunk_food > 0.0 { (3.0 * p.scent_range).powi(2) } else { f32::MAX };
+        for &(source, smell) in smells {
+            let to = wrap_delta(source - pos, p.world_size);
+            let r = to.length_squared();
+            if r > reach {
+                continue;
+            }
+            let r = r.sqrt();
             let s = smell * (-r / p.scent_range).exp();
             total += s;
-            // У самого жерла направление на него уже не важно: сигнал плавно гаснет.
+            // У самой еды направление на него уже не важно: сигнал плавно гаснет.
             along += s * to.dot(d) / (r + 30.0);
         }
         1.5 * along / (total + 0.05)
     }
 
-    /// Как сильно пахнет каждое жерло: средняя несъеденная пища в его круге. Пусто, если запаха нет.
-    fn vent_smells(&self, p: &Params) -> Vec<f32> {
+    /// Что и где пахнет: куски еды по их размеру, а без кусков — жерла, по средней несъеденной пище в круге.
+    /// Пусто, если запаха нет.
+    fn food_smells(&self, p: &Params) -> Vec<(Vec2, f32)> {
         if p.scent_range <= 0.0 {
             return Vec::new();
+        }
+        if p.chunk_food > 0.0 {
+            return self.chunks.iter().map(|c| (c.pos, c.food / p.chunk_food)).collect();
         }
         let cell = self.nutrients.cell;
         let n = (p.vent_spread / cell).ceil().max(1.0) as i32;
@@ -1065,13 +1090,13 @@ impl World {
                     count += 1.0;
                 }
             }
-            sum / count
+            (v.pos, sum / count)
         };
         self.vents.iter().map(smell).collect()
     }
 
     fn neural_pass(&mut self, p: &Params) {
-        let smells = self.vent_smells(p);
+        let smells = self.food_smells(p);
         let acts: Vec<f32> = self.cells.iter().map(|c| c.act).collect();
         let vers: Vec<u32> = self.cells.iter().map(|c| if c.alive { c.ver } else { u32::MAX }).collect();
         let stims: Vec<[f32; EYE_CH]> = (0..self.cells.len())
@@ -1248,6 +1273,7 @@ impl World {
                     let mut f = Vec2::ZERO;
                     let mut bite = None;
                     let mut best_e = -1.0;
+                    let mut plate = None;
                     let mut bond = None;
                     let bite_strength =
                         if c.kind == CellType::Mouth { p.bite * sigmoid(4.0 * c.act) } else { 0.0 };
@@ -1271,6 +1297,11 @@ impl World {
                         };
                         f -= n * (rr - dist) * p.repulsion;
                         if o.genome != c.genome {
+                            if o.kind == CellType::Armor && p.armor_skin > 0.0 {
+                                // Из нескольких плит — ближайшая.
+                                let far = plate.is_some_and(|(_, d)| d < dist);
+                                plate = if far { plate } else { Some((j, dist)) };
+                            }
                             if bite_strength > 0.01 && o.energy > best_e {
                                 best_e = o.energy;
                                 bite = Some((j, bite_strength));
@@ -1287,6 +1318,12 @@ impl World {
                             bond = Some(j);
                         }
                     });
+                    // Зубы упираются в плиту: пока рот её касается, до мягких клеток того же тела он не достаёт.
+                    if let (Some((j, amount)), Some((k, _))) = (bite, plate) {
+                        if cells[j as usize].genome == cells[k as usize].genome {
+                            bite = Some((k, amount));
+                        }
+                    }
                     let mut centroid = Vec2::ZERO;
                     for b in &c.bonds {
                         let o = &cells[b.idx as usize];
@@ -1379,19 +1416,28 @@ impl World {
         }
     }
 
-    fn apply_bite(&mut self, i: usize, j: usize, amount: f32, p: &Params) {
+    pub(crate) fn apply_bite(&mut self, i: usize, j: usize, amount: f32, p: &Params) {
         if !self.cells[i].alive || !self.cells[j].alive {
             return;
         }
         let mut amt = amount;
-        // Броня держит укус сама и прикрывает соседей, с которыми связана: оболочка из брони — это форма тела,
-        // которая защищает всё, что под ней.
+        // Броня держит укус сама и прикрывает соседей, с которыми связана, но только с той стороны, где стоит:
+        // оболочка из брони — это форма тела, которая защищает всё, что под ней.
         let cover = if self.cells[j].kind == CellType::Armor {
             1.0
         } else {
-            let plates =
-                self.cells[j].bonds.iter().filter(|b| self.cells[b.idx as usize].kind == CellType::Armor).count();
-            (plates as f32 * p.armor_shield).min(1.0)
+            let from = wrap_delta(self.cells[i].pos - self.cells[j].pos, p.world_size);
+            let plate = |b: &CellRef| {
+                let o = &self.cells[b.idx as usize];
+                if o.kind != CellType::Armor {
+                    0.0
+                } else if wrap_delta(o.pos - self.cells[j].pos, p.world_size).dot(from) > 0.0 {
+                    1.0
+                } else {
+                    1.0 - p.armor_skin.clamp(0.0, 1.0)
+                }
+            };
+            (self.cells[j].bonds.iter().map(plate).sum::<f32>() * p.armor_shield).min(1.0)
         };
         amt *= 1.0 - p.armor_protection * cover;
         // Крупный организм труднее прокусить: одиночка получает укус целиком,
@@ -1815,12 +1861,13 @@ impl World {
         }
         led.regen_in += regen as f64 * p.nutrient_regen as f64;
         self.vents_pass(p);
+        self.chunks_pass(p);
         if self.tick % 5 == 0 {
             self.nutrients.diffuse(p.nutrient_diffusion);
         }
     }
 
-    /// Жерла: стареют, выдают пищу пятном 3×3 ячейки, погасшие появляются в новом месте.
+    /// Жерла: стареют, бросают куски еды (без `chunk_food` — выдают её пятном), погасшие появляются в новом месте.
     /// Число жерл следует за `params.vents` (его можно менять на лету).
     fn vents_pass(&mut self, p: &Params) {
         let w = p.world_size;
@@ -1844,6 +1891,15 @@ impl World {
                 continue;
             }
             let pos = v.pos;
+            if p.chunk_food > 0.0 {
+                // Куски вылетают редко, но в среднем жерло отдаёт столько же.
+                if self.rng.chance(total / p.chunk_food) {
+                    let chunk = Chunk::thrown(&mut self.rng, pos, p.chunk_food, p.chunk_throw);
+                    emitted += chunk.food as f64;
+                    self.chunks.push(chunk);
+                }
+                continue;
+            }
             let r = p.vent_spread / cell;
             if r > 1.5 {
                 let n = r.ceil() as i32;
@@ -1871,6 +1927,47 @@ impl World {
             emitted += total as f64;
         }
         self.stats.energy.vent_in += emitted;
+    }
+
+    /// Куски еды: летят, тормозят, крошатся; рты, которые касаются куска, отгрызают от него.
+    fn chunks_pass(&mut self, p: &Params) {
+        const CRUMB: f32 = 0.5;
+        let Self { chunks, cells, grid, walls, nutrients, .. } = self;
+        let w = p.world_size;
+        let mut mouths = Vec::new();
+        for c in chunks.iter_mut() {
+            let r = c.radius();
+            if !walls.is_empty() {
+                // О камень кусок гасит ход, поэтому сквозь стену его не пробросить.
+                if walls.distance(c.pos + c.vel) < 0.0 {
+                    c.vel *= 0.3;
+                }
+                c.vel = walls.stop(c.pos, c.vel, r.min(6.0));
+            }
+            c.pos = (c.pos + c.vel).rem_euclid(Vec2::splat(w));
+            c.vel *= Chunk::GLIDE;
+            mouths.clear();
+            // Сетка помнит, где клетки были в начале тика, поэтому поиск с запасом.
+            grid.for_each_near(c.pos, r + 12.0, |j| {
+                let o = &cells[j as usize];
+                if o.alive && o.kind == CellType::Mouth && wrap_delta(o.pos - c.pos, w).length() < r + o.radius() {
+                    mouths.push(j as usize);
+                }
+            });
+            if c.vel.length() > Chunk::CATCH {
+                mouths.clear();
+            }
+            let share = c.food / mouths.len().max(1) as f32;
+            for &j in &mouths {
+                let bite = p.chunk_bite.min(share).min((p.max_energy - cells[j].energy).max(0.0));
+                cells[j].energy += bite;
+                c.food -= bite;
+            }
+            let crumbs = if c.food < CRUMB { c.food } else { c.food * p.chunk_melt.clamp(0.0, 1.0) };
+            nutrients.add(c.pos, crumbs);
+            c.food -= crumbs;
+        }
+        chunks.retain(|c| c.food >= CRUMB * 0.5);
     }
 
     fn death_pass(&mut self) {

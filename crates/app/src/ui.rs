@@ -360,10 +360,16 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.spot_speed, 0.0..=10.0).text("дрейф солнечных пятен"));
         ui.add(egui::Slider::new(&mut p.nutrient_regen, 0.0..=0.005).text("прирост пищи"));
         ui.add(egui::Slider::new(&mut p.vents, 0..=100).text("жерла (источники пищи)"))
-            .on_hover_text("Точечные источники пищи: живут ограниченное время, потом появляются в другом месте.\nВокруг них градиент — пищевые сенсоры могут его найти.");
+            .on_hover_text("Источники пищи: живут ограниченное время, потом появляются в другом месте.\nЕду глаза чуют издалека.");
         ui.add(egui::Slider::new(&mut p.vent_rate, 0.0..=10.0).text("мощность жерла"));
+        ui.add(egui::Slider::new(&mut p.chunk_food, 0.0..=150.0).text("куски еды из жерл"))
+            .on_hover_text("Жерло выбрасывает куски такого размера в разные стороны. Отгрызать от куска может только рот, который его касается.\n0 — прежний закон: еда сочится ровным пятном вокруг жерла.");
+        ui.add(egui::Slider::new(&mut p.chunk_throw, 0.0..=600.0).text("дальность выброса"));
+        ui.add(egui::Slider::new(&mut p.chunk_bite, 0.01..=0.5).logarithmic(true).text("рот отгрызает за тик"));
+        ui.add(egui::Slider::new(&mut p.chunk_melt, 0.0..=0.02).logarithmic(true).text("куски крошатся"))
+            .on_hover_text("Какая доля куска за тик превращается в крошки. Крошки ест кто угодно, не только рот.");
         ui.add(egui::Slider::new(&mut p.vent_spread, 0.0..=400.0).text("разброс пищи у жерла"))
-            .on_hover_text("Радиус круга, по которому жерло рассыпает пищу.\n0 — вся еда в одной точке, и вокруг неё давка.");
+            .on_hover_text("Только без кусков еды. Радиус круга, по которому жерло рассыпает пищу.\n0 — вся еда в одной точке, и вокруг неё давка.");
         ui.add(egui::Slider::new(&mut p.eat_crowding, 0.0..=5.0).text("теснота у еды"))
             .on_hover_text("Насколько труднее есть в толпе: несъеденная пища расплывается вокруг.");
         ui.add(egui::Slider::new(&mut p.vent_life, 300..=60_000).logarithmic(true).text("жизнь жерла, тиков"));
@@ -404,6 +410,8 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
         ui.add(egui::Slider::new(&mut p.armor_protection, 0.0..=1.0).text("защита брони"));
         ui.add(egui::Slider::new(&mut p.armor_shield, 0.0..=1.0).text("броня прикрывает соседей"))
             .on_hover_text("Какую долю своей защиты каждая клетка брони даёт соседям, с которыми связана.");
+        ui.add(egui::Slider::new(&mut p.armor_skin, 0.0..=1.0).text("броня только снаружи"))
+            .on_hover_text("1 — плита прикрывает соседа лишь с той стороны, где стоит, и внутрь тела не прячется.\n0 — прежний закон: защищает всех соседей сразу, даже из середины тела.");
         ui.add(egui::Slider::new(&mut p.size_protection, 0.0..=4.0).text("защита размером"))
             .on_hover_text("Чем крупнее организм, тем слабее укус по его клеткам: укус / (1 + k·ln(размер)).\nОдиночки — лёгкая добыча.");
         ui.add(egui::Slider::new(&mut p.size_advantage, 0.0..=2.0).text("гонка размеров"))

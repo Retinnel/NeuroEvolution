@@ -145,6 +145,32 @@ impl Vent {
     }
 }
 
+/// Кусок еды, выброшенный жерлом.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chunk {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub food: f32,
+}
+
+impl Chunk {
+    /// Какую долю скорости кусок сохраняет за тик.
+    pub const GLIDE: f32 = 0.98;
+    /// Быстрее этого (px за тик) кусок не ухватить: иначе выгодно сидеть у жерла и ловить их на вылете.
+    pub const CATCH: f32 = 1.0;
+
+    /// Бросок из `pos` не дальше `throw`: куски ложатся по кругу равномерно, кроме самой середины.
+    pub fn thrown(rng: &mut Rng, pos: Vec2, food: f32, throw: f32) -> Self {
+        let far = throw * rng.range(0.1, 1.0).sqrt();
+        let dir = Vec2::from_angle(rng.range(0.0, std::f32::consts::TAU));
+        Self { pos, vel: dir * far * (1.0 - Self::GLIDE), food: food * rng.range(0.5, 1.5) }
+    }
+
+    pub fn radius(&self) -> f32 {
+        (1.6 * self.food.max(0.0).sqrt()).clamp(2.5, 14.0)
+    }
+}
+
 pub fn day_factor(params: &Params, tick: u64) -> f32 {
     let phase = (tick as f32 / params.day_length) * std::f32::consts::TAU;
     let d = 0.5 + 0.5 * phase.sin();

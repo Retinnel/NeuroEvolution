@@ -42,6 +42,8 @@ pub struct RenderHandles {
 
 /// Квад вокруг клетки больше её тела: в текстуре есть ореол.
 const QUAD_SCALE: f32 = 1.9;
+/// Цвет куска еды: такого же нет ни у одного типа клеток.
+const CHUNK_RGBA: [f32; 4] = [1.0, 0.62, 0.72, 0.9];
 
 fn empty_mesh() -> Mesh {
     let mut m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
@@ -157,6 +159,18 @@ pub fn update_cells(
     let mut idx: Vec<u32> = Vec::with_capacity(n * 6);
     let mut colors: Vec<[f32; 4]> = vec![[0.0; 4]; world.cells.len()];
 
+    let mut quad = |p: Vec2, s: f32, rgba: [f32; 4]| {
+        let base = pos.len() as u32;
+        let (x, y) = (p.x, p.y);
+        pos.extend_from_slice(&[[x - s, y - s, 0.0], [x + s, y - s, 0.0], [x + s, y + s, 0.0], [x - s, y + s, 0.0]]);
+        uv.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        col.extend_from_slice(&[rgba; 4]);
+        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    };
+    // Куски еды — в той же сетке, но первыми: клетки рисуются поверх.
+    for c in &world.chunks {
+        quad(c.pos, c.radius() * QUAD_SCALE, CHUNK_RGBA);
+    }
     for (i, c) in world.cells.iter().enumerate() {
         if !c.alive {
             continue;
@@ -164,13 +178,7 @@ pub fn update_cells(
         let hue = world.genomes[c.genome as usize].as_ref().map(|g| g.g.hue).unwrap_or(0.0);
         let rgba = cell_rgba(c, hue, view.color_mode, max_e);
         colors[i] = rgba;
-        let s = c.radius() * QUAD_SCALE;
-        let base = pos.len() as u32;
-        let (x, y) = (c.pos.x, c.pos.y);
-        pos.extend_from_slice(&[[x - s, y - s, 0.0], [x + s, y - s, 0.0], [x + s, y + s, 0.0], [x - s, y + s, 0.0]]);
-        uv.extend_from_slice(&[[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
-        col.extend_from_slice(&[rgba; 4]);
-        idx.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        quad(c.pos, c.radius() * QUAD_SCALE, rgba);
     }
     if pos.is_empty() {
         return;

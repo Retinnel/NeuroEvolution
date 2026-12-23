@@ -160,7 +160,7 @@ mod tests {
         for _ in 0..1500 {
             w.step();
         }
-        assert!(w.stats.energy.vent_in > 0.0 && w.stats.energy.decay_out > 0.0);
+        assert!(w.stats.energy.vent_in > 0.0 && w.stats.energy.decay_out > 0.0 && !w.chunks.is_empty());
         let actual = w.total_energy() - e0;
         let expected = w.stats.energy.net() - n0;
         assert!((actual - expected).abs() / e0.max(1.0) < 1e-3, "{actual:.4} != {expected:.4}");
@@ -199,6 +199,7 @@ mod tests {
                 vents: 1,
                 vent_life: 100_000,
                 vent_spread: spread,
+                chunk_food: 0.0,
                 nutrient_regen: 0.0,
                 nutrient_decay: 0.0,
                 nutrient_diffusion: 0.0,
@@ -268,10 +269,15 @@ mod tests {
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
         }
-        w.params.wall_density = 0.0;
-        w.params.brain_wires = 0;
-        w.params.body_thrust = 0.0;
-        w.genomes.iter_mut().flatten().for_each(|s| s.g.brain = brain::Brain::default());
+        w.params.chunk_food = 0.0;
+        w.params.armor_skin = 0.0;
+        w.chunks.clear();
+        if version < 13 {
+            w.params.wall_density = 0.0;
+            w.params.brain_wires = 0;
+            w.params.body_thrust = 0.0;
+            w.genomes.iter_mut().flatten().for_each(|s| s.g.brain = brain::Brain::default());
+        }
         if version < 12 {
             w.params.streamline = 0.0;
         }
@@ -297,6 +303,11 @@ mod tests {
                 w.genomes.iter().map(|g| g.as_ref().map_or_else(Default::default, |g| g.g.plan.clone())).collect();
             let slots: Vec<u16> = w.cells.iter().map(|c| c.slot).collect();
             bytes.extend(bincode::serialize::<(Vec<plan::Plan>, Vec<u16>)>(&(plans, slots)).unwrap());
+        }
+        if version >= 13 {
+            let brains: Vec<brain::Brain> =
+                w.genomes.iter().map(|g| g.as_ref().map_or_else(Default::default, |g| g.g.brain.clone())).collect();
+            bytes.extend(bincode::serialize(&(brains, &w.walls)).unwrap());
         }
         let path = std::env::temp_dir().join(format!("neurogame_test_v{version}.world"));
         std::fs::write(&path, bytes).unwrap();
@@ -420,6 +431,7 @@ mod tests {
             brain_mutation: 0.0,
             wall_density: 0.0,
             vents: 0,
+            chunk_food: 0.0,
             ..small()
         };
         let mut w = World::new(p, 31);
@@ -557,7 +569,7 @@ mod tests {
         assert_eq!(w.alive_count, SHIP.len());
         let slot = |w: &World, k: u16| w.cells.iter().position(|c| c.alive && c.slot == k).unwrap();
         let (stern, side, tail, nose) = (slot(&w, 7), slot(&w, 8), slot(&w, 0), slot(&w, 2));
-        let mut run = |w: &mut World, stern_bias: f32, side_bias: f32| {
+        let run = |w: &mut World, stern_bias: f32, side_bias: f32| {
             let g = &mut w.genomes[0].as_mut().unwrap().g;
             g.brain.wires.clear();
             g.brain.nodes[7].bias = stern_bias;
@@ -677,15 +689,107 @@ mod tests {
         let mut rng = rng::Rng::new(5);
         let mut largest = 0;
         for _ in 0..200 {
-            let mut p = plan::Plan::random(&mut rng, 20);
+            let mut p = plan::Plan::random(&mut rng, 20, false);
             for _ in 0..200 {
-                p.mutate(&mut rng, 20);
+                p.mutate(&mut rng, 20, false);
                 assert!(!p.0.is_empty() && p.0.len() <= 20 && p.is_connected());
                 assert!(p.0.iter().enumerate().all(|(k, s)| p.at(s.q, s.r) == Some(k) && s.kind != CellType::Stem));
                 largest = largest.max(p.0.len());
             }
         }
         assert!(largest >= 12, "чертежи не растут: {largest}");
+    }
+
+    /// С законом `armor_skin` броня в чертеже всегда снаружи, сколько бы тело ни росло, и при этом не исчезает.
+    #[test]
+    fn armor_stays_outside() {
+        use plan::{Plan, Slot};
+        let mut rng = rng::Rng::new(8);
+        let (mut plates, mut inner) = (0, 0);
+        for _ in 0..100 {
+            let mut p = Plan::random(&mut rng, 30, true);
+            for _ in 0..300 {
+                p.mutate(&mut rng, 30, true);
+                assert!(p.is_connected() && p.buried_armor() == 0, "{p:?}");
+                assert!(p.0.iter().enumerate().all(|(k, s)| p.at(s.q, s.r) == Some(k)));
+            }
+            plates += p.0.iter().filter(|s| s.kind == CellType::Armor).count();
+            inner += p.open_sides().iter().filter(|&&n| n == 0).count();
+        }
+        assert!(plates > 200 && inner > 50, "брони {plates}, внутренних клеток {inner}");
+        // Полость внутри кольца — не наружу: плита кольца видна только с внешней стороны.
+        let ring = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
+        let ring = Plan(ring.map(|(q, r)| Slot { q, r, kind: CellType::Photo }).to_vec());
+        assert_eq!(ring.open_sides(), [3; 6]);
+    }
+
+    /// Плита прикрывает соседа с той стороны, где стоит, а со спины он голый.
+    #[test]
+    fn armor_covers_only_its_side() {
+        let mut w = lone_body(&[(0, 0, CellType::Photo), (1, 0, CellType::Armor)], 600.0);
+        w.params.max_cells = 2;
+        feed(&mut w, 200);
+        assert_eq!(w.alive_count, 2);
+        let find = |w: &World, k| w.cells.iter().position(|c| c.alive && c.kind == k).unwrap();
+        let (soft, plate) = (find(&w, CellType::Photo), find(&w, CellType::Armor));
+        let side = wrap_delta(w.cells[plate].pos - w.cells[soft].pos, 600.0);
+        w.spawn_random();
+        let hunter = (0..w.cells.len()).find(|&i| w.cells[i].alive && i != soft && i != plate).unwrap();
+        let p = w.params.clone();
+        let mut bite = |from: Vec2| {
+            w.cells[soft].energy = 2.0;
+            w.cells[hunter].pos = (w.cells[soft].pos + from).rem_euclid(Vec2::splat(600.0));
+            w.apply_bite(hunter, soft, 0.1, &p);
+            2.0 - w.cells[soft].energy
+        };
+        let (front, back) = (bite(side), bite(-side));
+        assert!(front < back * 0.8 && back > 0.0, "спереди {front}, сзади {back}");
+        // Рот касается обеих клеток, мягкая сытнее, но зубы упираются в плиту.
+        w.params.blood_flow = 0.0;
+        w.params.share_rate = 0.0;
+        let gi = w.cells[hunter].genome as usize;
+        w.genomes[gi].as_mut().unwrap().g.brain.nodes.iter_mut().for_each(|n| n.bias = 3.0);
+        w.cells[hunter].kind = CellType::Mouth;
+        for (skin, victim) in [(1.0, plate), (0.0, soft)] {
+            w.params.armor_skin = skin;
+            w.cells[soft].energy = 2.5;
+            w.cells[plate].energy = 1.0;
+            let side = wrap_delta(w.cells[plate].pos - w.cells[soft].pos, 600.0);
+            let between = w.cells[soft].pos + side * 0.5 + side.perp().normalize() * 6.0;
+            w.cells[hunter].pos = between.rem_euclid(Vec2::splat(600.0));
+            w.cells[hunter].energy = 1.0;
+            w.step();
+            let lost = [2.5 - w.cells[soft].energy, 1.0 - w.cells[plate].energy];
+            let bitten = if lost[0] > lost[1] { soft } else { plate };
+            assert_eq!(bitten, victim, "потеряли {lost:?}");
+        }
+    }
+
+    /// Кусок еды летит, останавливается и достаётся рту, который его касается, а не глазу рядом.
+    #[test]
+    fn mouths_eat_chunks() {
+        let mut w = lone_body(&[(0, 0, CellType::Mouth)], 1600.0);
+        w.params.max_cells = 1;
+        w.params.nutrient_regen = 0.0;
+        w.nutrients.data.fill(0.0);
+        let far = Vec2::new(200.0, 200.0);
+        let mouth = Vec2::new(1000.0, 1000.0);
+        w.cells[0].pos = mouth;
+        w.cells[0].energy = 1.0;
+        w.chunks = vec![
+            field::Chunk { pos: mouth, vel: Vec2::ZERO, food: 40.0 },
+            field::Chunk { pos: far, vel: Vec2::X * 6.0, food: 40.0 },
+        ];
+        for _ in 0..15 {
+            w.step();
+        }
+        assert!(w.cells[0].energy > 2.0, "рот наелся до {}", w.cells[0].energy);
+        assert!(w.chunks[0].food < w.chunks[1].food - 1.0 && w.chunks[1].food > 39.0);
+        for _ in 0..500 {
+            w.step();
+        }
+        let flown = (w.chunks.iter().find(|c| c.pos.y == 200.0).unwrap().pos - far).length();
+        assert!(flown > 280.0 && flown < 305.0, "пролетел {flown}");
     }
 
     /// У стены потомство рождается целиком по одну сторону камня с родителем.
@@ -759,12 +863,12 @@ mod tests {
         let mut most = 0;
         for id in 0..100 {
             let mut g = Genome::random(&mut rng, id);
-            g.plan = plan::Plan::random(&mut rng, 25);
+            g.plan = plan::Plan::random(&mut rng, 25, true);
             g.brain = brain::Brain::from_genome(&g);
             for _ in 0..300 {
                 if rng.chance(0.5) {
                     let old = g.plan.clone();
-                    g.plan.mutate(&mut rng, 25);
+                    g.plan.mutate(&mut rng, 25, true);
                     g.brain.follow(&old, &g.plan, &mut rng);
                 }
                 g.brain.mutate(&g.plan, &mut rng, 60);
@@ -866,6 +970,7 @@ mod tests {
         let mut w2 = World::load(&path).unwrap();
         assert!(w.cells.iter().zip(&w2.cells).all(|(a, b)| a.slot == b.slot));
         assert!(!w.walls.is_empty() && w.walls.list == w2.walls.list);
+        assert!(!w.chunks.is_empty() && w.chunks == w2.chunks);
         for (a, b) in w.genomes.iter().zip(&w2.genomes) {
             assert_eq!(a.as_ref().map(|g| &g.g.plan), b.as_ref().map(|g| &g.g.plan));
             assert_eq!(a.as_ref().map(|g| &g.g.brain), b.as_ref().map(|g| &g.g.brain));

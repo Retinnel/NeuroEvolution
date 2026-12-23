@@ -179,10 +179,25 @@ pub struct Params {
     /// мотору. При 0 сильный мотор продавливал соседей, проваливался внутрь тела, и тяга переворачивалась:
     /// два мотора вместе почти не давали хода, рулить было нечем, и мозг ничего не решал.
     pub body_thrust: f32,
+
+    // Версия 14.
+    /// Жерло выбрасывает куски еды примерно такого размера (от половины до полутора). Кусок летит, тормозит,
+    /// крошится, и отгрызать от него может только рот, который его касается. 0 — прежний закон: еда
+    /// сочится ровным пятном, и выгоднее всего сидеть в нём толпой.
+    pub chunk_food: f32,
+    /// На какое наибольшее расстояние жерло бросает кусок, px.
+    pub chunk_throw: f32,
+    /// Сколько еды один рот отгрызает от куска за тик.
+    pub chunk_bite: f32,
+    /// Какая доля куска за тик крошится в воду: крошки ест кто угодно.
+    pub chunk_melt: f32,
+    /// Броня работает только снаружи. Чертёж не прячет её внутрь тела, соседа она прикрывает лишь с той
+    /// стороны, где стоит, а рот, который упёрся в плиту, грызёт её, а не мягкую клетку рядом. При 0 плита защищала всех соседей сразу, и выгоднее всего ей было в середине.
+    pub armor_skin: f32,
 }
 
 /// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
-/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32), 12 (f32), 13 (5 × f32 + u32).
+/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32), 12 (f32), 13 (5 × f32 + u32), 14 (5 × f32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
@@ -192,12 +207,13 @@ pub const V10_PARAMS_BYTES: usize = 32;
 pub const V11_PARAMS_BYTES: usize = 12;
 pub const V12_PARAMS_BYTES: usize = 4;
 pub const V13_PARAMS_BYTES: usize = 24;
+pub const V14_PARAMS_BYTES: usize = 20;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     // Сколько байт добавила каждая версия, начиная с пятой.
-    const ADDED: [usize; 9] = [
+    const ADDED: [usize; 10] = [
         V5_PARAMS_BYTES,
         V6_PARAMS_BYTES,
         V7_PARAMS_BYTES,
@@ -207,6 +223,7 @@ pub fn missing_params_bytes(version: u32) -> Option<usize> {
         V11_PARAMS_BYTES,
         V12_PARAMS_BYTES,
         V13_PARAMS_BYTES,
+        V14_PARAMS_BYTES,
     ];
     let known = (version as usize).checked_sub(4)?;
     Some(ADDED.get(known..)?.iter().sum())
@@ -330,6 +347,11 @@ scalar_params!(
     brain_wires,
     brain_mutation,
     body_thrust,
+    chunk_food,
+    chunk_throw,
+    chunk_bite,
+    chunk_melt,
+    armor_skin,
 );
 
 impl Default for Params {
@@ -353,7 +375,7 @@ impl Default for Params {
             max_energy: 3.0,
             base_cost: 0.0035,
             //          Stem   Photo  Mouth  Motor  Sensor Neuron Armor
-            type_cost: [0.000, 0.002, 0.004, 0.003, 0.003, 0.002, 0.004],
+            type_cost: [0.000, 0.002, 0.004, 0.003, 0.003, 0.002, 0.002],
             motor_act_cost: 0.002,
             synapse_cost: 0.0003,
             // Света мало намеренно: при 0.045 и 1.5 без затенения фотосинтетики забивали мир вплотную,
@@ -364,7 +386,7 @@ impl Default for Params {
             mouth_absorb_rate: 0.03,
             bite: 0.4,
             bite_efficiency: 0.8,
-            armor_protection: 0.85,
+            armor_protection: 0.95,
             size_protection: 0.0,
             share_rate: 0.08,
             body_value: 0.3,
@@ -417,7 +439,7 @@ impl Default for Params {
 
             youth: 40,
             kin_tolerance: 1.0,
-            armor_shield: 0.4,
+            armor_shield: 1.0,
             body_plan: 40,
             plan_mutation: 0.3,
             size_advantage: 1.0,
@@ -436,6 +458,13 @@ impl Default for Params {
             brain_wires: 120,
             brain_mutation: 0.5,
             body_thrust: 1.0,
+
+            // Крупные редкие куски: мелких частых так много, что слепой натыкается на них случайно.
+            chunk_food: 100.0,
+            chunk_throw: 300.0,
+            chunk_bite: 0.1,
+            chunk_melt: 0.001,
+            armor_skin: 1.0,
         }
     }
 }
