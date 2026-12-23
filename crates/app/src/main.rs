@@ -38,6 +38,7 @@ fn main() {
                 brain::record,
                 render::update_cells,
                 render::update_field,
+                render::update_walls,
                 render::draw_selection,
                 camera::camera_control,
             )

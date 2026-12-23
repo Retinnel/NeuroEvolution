@@ -161,10 +161,28 @@ pub struct Params {
     /// потому что трётся о поверхность, а не об объём. При 0 крупное тело тем медленнее, чем оно больше:
     /// до новой еды оно не успевало доплыть, и ни глаза, ни мозг ему были не нужны.
     pub streamline: f32,
+
+    // Версия 13.
+    /// Каменных гряд на участок 1000×1000 px (`walls.rs`). Клетки сквозь них не проходят, а запах еды идёт,
+    /// поэтому плыть просто на запах мало. 0 — стен нет.
+    pub wall_density: f32,
+    /// Средняя длина гряды, px.
+    pub wall_length: f32,
+    /// На каком расстоянии глаз видит стену перед собой, px.
+    pub wall_sight: f32,
+    /// Предел связей во врождённом мозге (`brain.rs`): у каждого глаза своё чутьё, у каждой связи свой вес.
+    /// 0 — прежний закон: веса заданы на пару типов клеток, связи растут сами между соседями.
+    pub brain_wires: u32,
+    /// Вероятность, что в споре изменится мозг.
+    pub brain_mutation: f32,
+    /// Какая доля тяги мотора толкает и поворачивает всё тело сразу, как твёрдое. Остальное достаётся самому
+    /// мотору. При 0 сильный мотор продавливал соседей, проваливался внутрь тела, и тяга переворачивалась:
+    /// два мотора вместе почти не давали хода, рулить было нечем, и мозг ничего не решал.
+    pub body_thrust: f32,
 }
 
 /// Сколько байт в сохранении занимают параметры, появившиеся в версиях 5 (4 × f32), 6 (3 × f32), 7 (u32), 8 (f32) и
-/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32), 12 (f32).
+/// 9 (3 × f32), 10 (2 × u32 + 6 × f32), 11 (3 × f32), 12 (f32), 13 (5 × f32 + u32).
 pub const V5_PARAMS_BYTES: usize = 16;
 pub const V6_PARAMS_BYTES: usize = 12;
 pub const V7_PARAMS_BYTES: usize = 4;
@@ -173,12 +191,13 @@ pub const V9_PARAMS_BYTES: usize = 12;
 pub const V10_PARAMS_BYTES: usize = 32;
 pub const V11_PARAMS_BYTES: usize = 12;
 pub const V12_PARAMS_BYTES: usize = 4;
+pub const V13_PARAMS_BYTES: usize = 24;
 
 /// Скольких последних байт `Params` нет в сохранении версии `version`.
 /// `None` — версия слишком старая или неизвестная.
 pub fn missing_params_bytes(version: u32) -> Option<usize> {
     // Сколько байт добавила каждая версия, начиная с пятой.
-    const ADDED: [usize; 8] = [
+    const ADDED: [usize; 9] = [
         V5_PARAMS_BYTES,
         V6_PARAMS_BYTES,
         V7_PARAMS_BYTES,
@@ -187,6 +206,7 @@ pub fn missing_params_bytes(version: u32) -> Option<usize> {
         V10_PARAMS_BYTES,
         V11_PARAMS_BYTES,
         V12_PARAMS_BYTES,
+        V13_PARAMS_BYTES,
     ];
     let known = (version as usize).checked_sub(4)?;
     Some(ADDED.get(known..)?.iter().sum())
@@ -304,12 +324,18 @@ scalar_params!(
     motor_wobble,
     blood_flow,
     streamline,
+    wall_density,
+    wall_length,
+    wall_sight,
+    brain_wires,
+    brain_mutation,
+    body_thrust,
 );
 
 impl Default for Params {
     fn default() -> Self {
         Self {
-            world_size: 2400.0,
+            world_size: 3600.0,
             max_cells: 25_000,
             min_cells: 250,
             initial_cells: 800,
@@ -366,7 +392,7 @@ impl Default for Params {
             nutrient_decay: 0.0005,
             // Много мелких недолгих источников: у большого вечного жерла колония сидит и размножается вслепую,
             // а маленький достаётся тому, кто нашёл его первым. На этом держится польза зрения.
-            vents: 20,
+            vents: 32,
             vent_rate: 1.2,
             vent_life: 1_500,
 
@@ -403,6 +429,13 @@ impl Default for Params {
             blood_flow: 0.2,
 
             streamline: 0.5,
+
+            wall_density: 6.0,
+            wall_length: 300.0,
+            wall_sight: 80.0,
+            brain_wires: 120,
+            brain_mutation: 0.5,
+            body_thrust: 1.0,
         }
     }
 }

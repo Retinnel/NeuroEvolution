@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::brain::Brain;
 use crate::plan::Plan;
 use crate::rng::Rng;
 
@@ -119,6 +120,10 @@ pub struct Genome {
     /// (`World::save`): так формат самого генома не меняется и старые миры загружаются.
     #[serde(skip)]
     pub plan: Plan,
+    /// Врождённый мозг тела с чертежом; пустой — веса задают `syn_init`, `bias` и `sensor_tuning`. В сейве
+    /// тоже лежит после мира.
+    #[serde(skip)]
+    pub brain: Brain,
 }
 
 fn rand_vec(rng: &mut Rng, n: usize, scale: f32) -> Vec<f32> {
@@ -178,6 +183,7 @@ impl Genome {
             axon_range: 20.0 + rng.f32() * 30.0,
             mutation_rate: 0.03,
             plan: Plan::default(),
+            brain: Brain::default(),
         }
     }
 

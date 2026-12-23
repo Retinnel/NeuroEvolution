@@ -14,6 +14,7 @@ use glam::Vec2;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::brain::{Brain, EYE_CH};
 use crate::cell::{Cell, CellRef, Synapse};
 use crate::field::{compute_light, Field, LightSpot, Vent};
 use crate::genome::*;
@@ -22,9 +23,10 @@ use crate::params::{missing_params_bytes, Params};
 use crate::plan::{Plan, Slot, NO_SLOT, SPACING};
 use crate::rng::{hash01, hash_signed, Rng};
 use crate::stats::{Sample, Stats};
+use crate::walls::Walls;
 use crate::{sigmoid, wrap_delta};
 
-pub const SAVE_VERSION: u32 = 12;
+pub const SAVE_VERSION: u32 = 13;
 const BUCKET: f32 = 16.0;
 const CONTACT_RANGE: f32 = 12.0;
 
@@ -51,6 +53,9 @@ pub struct World {
     pub spots: Vec<LightSpot>,
     pub vents: Vec<Vent>,
     pub stats: Stats,
+    /// Стены. В сейве лежат после мира, вместе с чертежами и мозгами.
+    #[serde(skip)]
+    pub walls: Walls,
     #[serde(skip)]
     grid: Grid,
     /// Время по проходам (мс, сглаженное) — для профилирования.
@@ -89,6 +94,30 @@ struct PhysOut {
     out_dir: Vec2,
     bite: Option<(u32, f32)>,
     bond: Option<u32>,
+}
+
+/// Тело с чертежом как целое: где середина, куда повёрнуто и как его толкают моторы.
+#[derive(Default, Clone, Copy)]
+struct Frame {
+    n: f32,
+    /// Положение первой клетки тела; остальное отсчитано от неё (мир замкнут).
+    anchor: Vec2,
+    middle: Vec2,
+    heading: Vec2,
+    /// Момент инерции относительно середины.
+    inertia: f32,
+    push: Vec2,
+    spin: f32,
+    /// Общая скорость тела.
+    drift: Vec2,
+}
+
+impl Frame {
+    /// Сила, с которой общая тяга действует на клетку тела в точке `pos`.
+    fn thrust_at(&self, pos: Vec2, world: f32) -> Vec2 {
+        let arm = wrap_delta(pos - self.anchor, world) - self.middle;
+        self.push / self.n + arm.perp() * self.spin / self.inertia
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -138,10 +167,12 @@ impl World {
             spots,
             vents,
             stats: Stats::default(),
+            walls: Walls::default(),
             grid: Grid::default(),
             timings: Timings::default(),
             lite: Vec::new(),
         };
+        w.walls.update(&w.params, &mut w.rng);
         compute_light(&mut w.light, &w.spots, &w.params, 0);
         for _ in 0..w.params.initial_cells {
             w.spawn_random();
@@ -209,6 +240,10 @@ impl World {
         let slots: Vec<u16> = self.cells.iter().map(|c| c.slot).collect();
         bincode::serialize_into(&mut f, self).map_err(io::Error::other)?;
         bincode::serialize_into(&mut f, &(plans, slots)).map_err(io::Error::other)?;
+        // Мозги и стены — с версии 13.
+        let brains: Vec<Brain> =
+            self.genomes.iter().map(|g| g.as_ref().map_or_else(Brain::default, |g| g.g.brain.clone())).collect();
+        bincode::serialize_into(&mut f, &(brains, &self.walls)).map_err(io::Error::other)?;
         f.flush()
     }
 
@@ -237,6 +272,11 @@ impl World {
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
         }
+        if version < 13 {
+            w.params.wall_density = 0.0;
+            w.params.brain_wires = 0;
+            w.params.body_thrust = 0.0;
+        }
         if version < 12 {
             w.params.streamline = 0.0;
         }
@@ -256,7 +296,7 @@ impl World {
                 c.slot = NO_SLOT;
             }
         } else {
-            let (plans, slots): (Vec<Plan>, Vec<u16>) = bincode::deserialize_from(f).map_err(io::Error::other)?;
+            let (plans, slots): (Vec<Plan>, Vec<u16>) = bincode::deserialize_from(&mut f).map_err(io::Error::other)?;
             for (g, plan) in w.genomes.iter_mut().zip(plans) {
                 if let Some(g) = g {
                     g.g.plan = plan;
@@ -265,6 +305,16 @@ impl World {
             for (c, slot) in w.cells.iter_mut().zip(slots) {
                 c.slot = slot;
             }
+        }
+        if version >= 13 {
+            let (brains, walls): (Vec<Brain>, Walls) = bincode::deserialize_from(&mut f).map_err(io::Error::other)?;
+            for (g, brain) in w.genomes.iter_mut().zip(brains) {
+                if let Some(g) = g {
+                    g.g.brain = brain;
+                }
+            }
+            w.walls = walls;
+            w.walls.update(&w.params, &mut w.rng);
         }
         w.version = SAVE_VERSION;
         Ok(w)
@@ -277,7 +327,10 @@ impl World {
         self.next_genome_id
     }
 
-    fn add_genome(&mut self, g: Genome) -> u32 {
+    fn add_genome(&mut self, mut g: Genome) -> u32 {
+        if self.params.brain_wires > 0 && !g.brain.fits(&g.plan) {
+            g.brain = Brain::from_genome(&g);
+        }
         let slot = Some(GenomeSlot { g, refs: 0 });
         if let Some(i) = self.free_genomes.pop() {
             self.genomes[i as usize] = slot;
@@ -330,11 +383,31 @@ impl World {
         let mut g = Genome::random(&mut self.rng, id);
         if self.params.body_plan > 0 {
             g.plan = Plan::random(&mut self.rng, self.params.body_plan as usize);
+            if self.params.brain_wires > 0 && self.params.body_plan >= 5 && self.rng.chance(0.25) {
+                (g.plan, g.brain) = Brain::helmsman();
+                for _ in 0..self.rng.below(5) {
+                    let old = g.plan.clone();
+                    g.plan.mutate(&mut self.rng, self.params.body_plan as usize);
+                    g.brain.follow(&old, &g.plan, &mut self.rng);
+                    g.brain.mutate(&g.plan, &mut self.rng, self.params.brain_wires as usize);
+                }
+            } else if self.params.brain_wires > 0 {
+                g.brain = Brain::from_genome(&g);
+                // Стены предки видят каждый по-своему: что с этим делать, решит отбор.
+                let fear = self.rng.normal();
+                g.brain.nodes.iter_mut().for_each(|n| n.sense[EYE_CH - 1] = fear);
+            }
         }
         let planned = g.plan.0.first().map(|s| s.kind);
         let gi = self.add_genome(g);
         let w = self.params.world_size;
-        let pos = Vec2::new(self.rng.range(0.0, w), self.rng.range(0.0, w));
+        let mut pos = Vec2::new(self.rng.range(0.0, w), self.rng.range(0.0, w));
+        for _ in 0..10 {
+            if self.walls.distance(pos) > 10.0 {
+                break;
+            }
+            pos = Vec2::new(self.rng.range(0.0, w), self.rng.range(0.0, w));
+        }
         let dir = Vec2::from_angle(self.rng.range(0.0, 2.0 * PI));
         let any = if self.rng.chance(0.6) { CellType::Photo } else { CellType::Stem };
         let kind = planned.unwrap_or(any);
@@ -396,21 +469,16 @@ impl World {
         }
         let ri = CellRef { idx: i as u32, ver: ci.ver };
         let rj = CellRef { idx: j as u32, ver: cj.ver };
-        let (ki, kj) = (ci.kind, cj.kind);
-        let g = self.genome(ci.genome);
-        let w_ij = g.syn_init[ki as usize][kj as usize];
-        let w_ji = g.syn_init[kj as usize][ki as usize];
-        let cap_i = incoming_cap(ki, g);
-        let cap_j = incoming_cap(kj, g);
-        let tick = self.tick;
+        // Связи по чертежу мозга ставит `wire_up`.
+        let innate = self.brain_of(&self.cells[i]).is_some();
         self.cells[i].bonds.push(rj);
         self.cells[j].bonds.push(ri);
-        if self.cells[j].syn.len() < cap_j && !self.cells[j].has_input_from(i as u32) {
-            self.cells[j].syn.push(Synapse { pre: ri, w: w_ij, born: tick, idle: 0 });
+        if innate {
+            return;
         }
-        if self.cells[i].syn.len() < cap_i && !self.cells[i].has_input_from(j as u32) {
-            self.cells[i].syn.push(Synapse { pre: rj, w: w_ji, born: tick, idle: 0 });
-        }
+        // Синапс мог остаться от прежней связи этих клеток, а тип с тех пор сменился: вес берётся заново.
+        self.set_innate_synapse(i, j);
+        self.set_innate_synapse(j, i);
     }
 
     /// Клетка сменила тип: её связи с соседями получают веса из генома для новой пары типов
@@ -613,6 +681,32 @@ impl World {
         self.params.body_plan > 0 && c.slot != NO_SLOT && !self.genome(c.genome).plan.0.is_empty()
     }
 
+    /// Врождённый мозг клетки: он есть у тел с чертежом, если включён закон `brain_wires`.
+    pub fn brain_of(&self, c: &Cell) -> Option<&Brain> {
+        let brain = &self.genome(c.genome).brain;
+        (self.params.brain_wires > 0 && (c.slot as usize) < brain.nodes.len()).then_some(brain)
+    }
+
+    /// Протянуть врождённые связи к клетке места `k` и от неё. `body` — кто занимает места тела
+    /// (`u32::MAX` — место пусто).
+    fn wire_up(&mut self, k: usize, body: &[u32]) {
+        let tick = self.tick;
+        let Some(brain) = self.brain_of(&self.cells[body[k] as usize]) else { return };
+        let at = |k: u16| body.get(k as usize).copied().filter(|&i| i != u32::MAX);
+        let links: Vec<(u32, u32, f32)> = brain
+            .wires
+            .iter()
+            .filter(|x| x.from as usize == k || x.to as usize == k)
+            .filter_map(|x| Some((at(x.from)?, at(x.to)?, x.w)))
+            .collect();
+        for (pre, post, w) in links {
+            let pre = self.cell_ref(pre);
+            let syn = &mut self.cells[post as usize].syn;
+            syn.retain(|s| s.pre.idx != pre.idx);
+            syn.push(Synapse { pre, w, born: tick, idle: 0 });
+        }
+    }
+
     /// Геномам без чертежа (мир начат по прежним законам) он снимается с живого тела.
     fn adopt_plans(&mut self) {
         let max = self.params.body_plan as usize;
@@ -689,6 +783,7 @@ impl World {
             if let Some(k) = (0..plan.len()).filter(empty).find(|&k| plan[k].touches(here)) {
                 if let Some(child) = self.grow_slot(i, k, body) {
                     body[k] = child;
+                    self.wire_up(k, body);
                 }
             } else if !(0..plan.len()).any(|k| empty(&k)) {
                 let members: Vec<usize> = body.iter().map(|&m| m as usize).collect();
@@ -762,7 +857,16 @@ impl World {
         let parent = self.cells[i].genome as usize;
         let mut g = self.genomes[parent].as_ref().expect("live genome").g.mutated(&mut self.rng, id);
         if self.rng.chance(p.plan_mutation) {
+            let old = g.plan.clone();
             g.plan.mutate(&mut self.rng, p.body_plan as usize);
+            if p.brain_wires == 0 {
+                g.brain = Brain::default();
+            } else if g.brain.fits(&old) {
+                g.brain.follow(&old, &g.plan, &mut self.rng);
+            }
+        }
+        if p.brain_wires > 0 && g.brain.fits(&g.plan) && self.rng.chance(p.brain_mutation) {
+            g.brain.mutate(&g.plan, &mut self.rng, p.brain_wires as usize);
         }
         donors.truncate(g.plan.0.len());
         let seed: Vec<Slot> = g.plan.0[..donors.len()].to_vec();
@@ -813,6 +917,10 @@ impl World {
                 }
             }
         }
+        let body: Vec<u32> = children.iter().map(|&c| c as u32).collect();
+        for k in 0..body.len() {
+            self.wire_up(k, &body);
+        }
     }
 
     // ------------------------------------------------------------------ шаг
@@ -820,6 +928,7 @@ impl World {
     pub fn step(&mut self) {
         self.tick += 1;
         let p = self.params.clone();
+        self.walls.update(&p, &mut self.rng);
         if self.tick % 10 == 0 {
             compute_light(&mut self.light, &self.spots, &p, self.tick);
         }
@@ -871,8 +980,8 @@ impl World {
         }
     }
 
-    /// Стимулы сенсора: [градиент света, градиент еды, чужие клетки впереди, касание чужих].
-    fn sense(&self, c: &Cell, smells: &[f32], p: &Params) -> [f32; SENSE_CH] {
+    /// Стимулы сенсора: [градиент света, градиент еды, чужие клетки впереди, касание чужих, стена впереди].
+    fn sense(&self, c: &Cell, smells: &[f32], p: &Params) -> [f32; EYE_CH] {
         let d = c.out_dir;
         let h = 12.0;
         let s0 = (self.light.sample(c.pos + d * h) - self.light.sample(c.pos - d * h)) * 6.0;
@@ -898,7 +1007,8 @@ impl World {
                 }
             }
         });
-        [s0, s1 + self.scent(c.pos, d, smells, p), (ahead * 0.5).min(2.0), touch.min(2.0)]
+        let wall = 1.5 * self.walls.ahead(c.pos, d.try_normalize().unwrap_or(c.dir), p.wall_sight);
+        [s0, s1 + self.scent(c.pos, d, smells, p), (ahead * 0.5).min(2.0), touch.min(2.0), wall]
     }
 
     /// Запах жерл вдоль направления `d`: от −1.5 (тянет сзади) до 1.5 (тянет спереди). Важна доля запаха
@@ -940,11 +1050,11 @@ impl World {
         let smells = self.vent_smells(p);
         let acts: Vec<f32> = self.cells.iter().map(|c| c.act).collect();
         let vers: Vec<u32> = self.cells.iter().map(|c| if c.alive { c.ver } else { u32::MAX }).collect();
-        let stims: Vec<[f32; SENSE_CH]> = (0..self.cells.len())
+        let stims: Vec<[f32; EYE_CH]> = (0..self.cells.len())
             .into_par_iter()
             .map(|i| {
                 let c = &self.cells[i];
-                if c.alive && c.kind == CellType::Sensor { self.sense(c, &smells, p) } else { [0.0; SENSE_CH] }
+                if c.alive && c.kind == CellType::Sensor { self.sense(c, &smells, p) } else { [0.0; EYE_CH] }
             })
             .collect();
         let World { cells, genomes, .. } = self;
@@ -959,25 +1069,29 @@ impl World {
             for s in &c.syn {
                 input += s.w * acts[s.pre.idx as usize];
             }
-            let bias = g.bias[c.kind as usize];
+            let node = if p.brain_wires > 0 { g.brain.nodes.get(c.slot as usize) } else { None };
+            let bias = node.map_or(g.bias[c.kind as usize], |n| n.bias);
             let target = match c.kind {
                 CellType::Sensor => {
                     let st = stims[i];
                     let mut s = 0.0;
-                    for k in 0..SENSE_CH {
-                        s += g.sensor_tuning[k] * st[k];
+                    let tuning = node.map_or(&g.sensor_tuning[..], |n| &n.sense[..]);
+                    for (a, b) in tuning.iter().zip(&st) {
+                        s += a * b;
                     }
                     c.stim = s;
                     (s + 0.5 * input + bias).tanh()
                 }
                 // Долго возбуждённый нейрон устаёт, долго заторможенный — отдыхает и легче включается.
+                // Врождённому мозгу усталость не нужна: она стирала бы память, а залипнуть ему не даёт отбор.
+                CellType::Neuron if node.is_some() => (input + bias).tanh(),
                 CellType::Neuron => (input + bias - p.fatigue * c.mean).tanh(),
                 // Мотор тоже устаёт: тяга держится, только если сигнал меняется.
                 CellType::Motor => (input + bias - p.motor_fatigue * c.mean).tanh(),
                 CellType::Mouth => (input + bias).tanh(),
                 _ => (0.5 * input + bias).tanh() * 0.5,
             };
-            c.act += c.kind.neural_tau() * (target - c.act);
+            c.act += node.map_or(c.kind.neural_tau(), |n| n.rate) * (target - c.act);
             let post = c.act;
             let pl = g.plasticity;
             if pl[P_ETA] > 0.0 {
@@ -1016,6 +1130,79 @@ impl World {
         body.into_iter().map(|(sum, n)| if n > 1.0 { sum / n * kept(n) } else { Vec2::ZERO }).collect()
     }
 
+    /// Куда мотор толкает: прочь от `out`, на слабой тяге рыская.
+    fn motor_push(&self, i: usize, out: Vec2, p: &Params) -> Vec2 {
+        let act = self.cells[i].act;
+        let aim = p.motor_wobble * (1.0 - act.abs()) * hash_signed(self.tick / 60, i as u64);
+        -Vec2::from_angle(aim).rotate(out) * act * p.motor_force
+    }
+
+    /// Тела с чертежами целиком (`body_thrust`); номер — геном: один геном — один организм.
+    fn frames(&self, p: &Params) -> Vec<Frame> {
+        if p.body_thrust <= 0.0 || p.body_plan == 0 {
+            return Vec::new();
+        }
+        let w = p.world_size;
+        // Суммы по клеткам: место в чертеже, место в теле и их произведения — из них поворот тела.
+        #[derive(Default, Clone, Copy)]
+        struct Sums {
+            want: Vec2,
+            turn: Vec2,
+            square: f32,
+        }
+        let mut sums = vec![Sums::default(); self.genomes.len()];
+        let mut frames = vec![Frame::default(); self.genomes.len()];
+        for c in self.cells.iter().filter(|c| self.has_slot(c)) {
+            let (f, s) = (&mut frames[c.genome as usize], &mut sums[c.genome as usize]);
+            if f.n == 0.0 {
+                f.anchor = c.pos;
+                f.heading = c.dir;
+            }
+            let want = self.genome(c.genome).plan.0[c.slot as usize].pos();
+            let have = wrap_delta(c.pos - f.anchor, w);
+            f.n += 1.0;
+            f.middle += have;
+            f.drift += c.vel;
+            s.want += want;
+            s.turn += Vec2::new(want.dot(have), want.perp_dot(have));
+            s.square += have.length_squared();
+        }
+        for (f, s) in frames.iter_mut().zip(&sums).filter(|(f, _)| f.n > 0.0) {
+            let have = f.middle;
+            f.middle /= f.n;
+            f.drift /= f.n;
+            let turn = s.turn - Vec2::new(s.want.dot(have), s.want.perp_dot(have)) / f.n;
+            f.heading = turn.try_normalize().unwrap_or(f.heading);
+            // Клетка — не точка: собственный размер не даёт маленькому телу крутиться волчком.
+            f.inertia = s.square - have.length_squared() / f.n + f.n * 25.0;
+        }
+        for (i, c) in self.cells.iter().enumerate() {
+            if c.kind != CellType::Motor || !self.has_slot(c) {
+                continue;
+            }
+            let f = &mut frames[c.genome as usize];
+            let out = self.genome(c.genome).plan.outward(c.slot as usize);
+            let out = out.map_or(c.out_dir, |o| f.heading.rotate(o));
+            let push = self.motor_push(i, out, p) * p.body_thrust.min(1.0);
+            f.push += push;
+            f.spin += (wrap_delta(c.pos - f.anchor, w) - f.middle).perp_dot(push);
+        }
+        // Предел скорости тела чуть ниже, чем у клетки: иначе на полном ходу все клетки упирались бы в свой
+        // предел, вращение срезалось, и быстрое тело не слушалось руля.
+        let top = 0.8 * p.max_speed;
+        for f in frames.iter_mut().filter(|f| f.push != Vec2::ZERO) {
+            let kept = p.inertia + (1.0 - p.inertia) * (1.0 - f.n.powf(-p.streamline));
+            let next = f.drift * kept + f.push / f.n * p.mobility;
+            f.push += (next.clamp_length_max(top) - next) * f.n / p.mobility.max(1e-3);
+        }
+        frames
+    }
+
+    /// Жива ли клетка и есть ли у неё место в чертеже.
+    fn has_slot(&self, c: &Cell) -> bool {
+        c.alive && c.slot != NO_SLOT && (c.slot as usize) < self.genome(c.genome).plan.0.len()
+    }
+
     fn physics_pass(&mut self, p: &Params) {
         let w = p.world_size;
         let tick = self.tick;
@@ -1024,6 +1211,8 @@ impl World {
             let grid = &self.grid;
             let lite = &self.lite;
             let drift = self.body_drift(p);
+            let walls = &self.walls;
+            let frames = self.frames(p);
             (0..cells.len())
                 .into_par_iter()
                 .map(|i| {
@@ -1085,18 +1274,22 @@ impl World {
                     }
                     let steers = matches!(c.kind, CellType::Motor | CellType::Sensor) && self.is_planned(c);
                     let planned = if steers { self.genome(c.genome).plan.outward(c.slot as usize) } else { None };
+                    let frame = if self.has_slot(c) { frames.get(c.genome as usize) } else { None };
                     let out_dir = if c.bonds.is_empty() {
                         c.dir
                     } else if let Some(out) = planned {
                         // Руль и взгляд задаёт чертёж: иначе у недоросшего или раненого тела они перекашиваются.
-                        self.heading(i).rotate(out)
+                        frame.map_or_else(|| self.heading(i), |f| f.heading).rotate(out)
                     } else {
                         let m = -centroid / c.bonds.len() as f32;
                         if m.length_squared() > 1.0 { m.normalize() } else { c.out_dir }
                     };
                     if c.kind == CellType::Motor {
-                        let aim = p.motor_wobble * (1.0 - c.act.abs()) * hash_signed(tick / 60, i as u64);
-                        f -= Vec2::from_angle(aim).rotate(out_dir) * c.act * p.motor_force;
+                        let own = if frame.is_some() { 1.0 - p.body_thrust.min(1.0) } else { 1.0 };
+                        f += self.motor_push(i, out_dir, p) * own;
+                    }
+                    if let Some(frame) = frame {
+                        f += frame.thrust_at(c.pos, w);
                     }
                     f += Vec2::new(hash_signed(tick, 2 * i as u64), hash_signed(tick, 2 * i as u64 + 1)) * p.brownian;
                     let glide = drift.get(c.organism as usize).copied().unwrap_or_default();
@@ -1104,6 +1297,9 @@ impl World {
                     let sp = vel.length();
                     if sp > p.max_speed {
                         vel *= p.max_speed / sp;
+                    }
+                    if !walls.is_empty() {
+                        vel = walls.stop(c.pos, vel, ri);
                     }
                     PhysOut { vel, out_dir, bite, bond }
                 })
@@ -1320,6 +1516,12 @@ impl World {
         if p.body_plan > 0 {
             self.adopt_plans();
         }
+        if p.body_plan > 0 && p.brain_wires > 0 {
+            // Геном прежних законов: мозг снимается с его общих весов.
+            for s in self.genomes.iter_mut().flatten().filter(|s| !s.g.brain.fits(&s.g.plan)) {
+                s.g.brain = Brain::from_genome(&s.g);
+            }
+        }
         let tick = self.tick;
         let morphos: Vec<[f32; MORPHO]> = self.cells.iter().map(|c| c.morpho).collect();
         let outs: Vec<[f32; GRN_OUT]> = (0..self.cells.len())
@@ -1471,10 +1673,15 @@ impl World {
                     let before = c.syn.len();
                     let (org, cpos) = (c.organism, c.pos);
                     let max_d = g.axon_range * 1.5 + 12.0;
+                    // Врождённые связи не отсыхают и достают через всё тело.
+                    let innate = p.brain_wires > 0 && (c.slot as usize) < g.brain.nodes.len();
                     c.syn.retain_mut(|s| {
                         let j = s.pre.idx as usize;
                         if vers[j] != s.pre.ver || orgs[j] != org {
                             return false;
+                        }
+                        if innate {
+                            return true;
                         }
                         if wrap_delta(pos[j] - cpos, w).length() > max_d {
                             return false;
@@ -1503,7 +1710,7 @@ impl World {
             .flat_map_iter(|i| {
                 let mut out: Vec<(u32, u32, f32)> = Vec::new();
                 let c = &self.cells[i];
-                if !c.alive || c.kind != CellType::Neuron || c.energy < 0.3 {
+                if !c.alive || c.kind != CellType::Neuron || c.energy < 0.3 || self.brain_of(c).is_some() {
                     return out;
                 }
                 let g = self.genome(c.genome);

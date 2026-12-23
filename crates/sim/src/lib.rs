@@ -1,6 +1,7 @@
 //! Ядро симуляции NeuroGame. Не зависит от Bevy: можно гонять headless (`cargo run -p sim --bin evolve`).
 
 pub mod analysis;
+pub mod brain;
 pub mod cell;
 pub mod field;
 pub mod genome;
@@ -9,6 +10,7 @@ pub mod params;
 pub mod plan;
 pub mod rng;
 pub mod stats;
+pub mod walls;
 pub mod world;
 
 pub use cell::{Cell, CellRef, Synapse};
@@ -221,7 +223,7 @@ mod tests {
         }
     }
 
-    /// Сохранения версий 4–11 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
+    /// Сохранения версий 4–12 (без последних параметров `Params`) открываются, и мир идёт по прежним законам.
     #[test]
     fn loads_old_saves() {
         for version in 4..world::SAVE_VERSION {
@@ -243,7 +245,13 @@ mod tests {
             w.params.eat_crowding = 0.0;
             w.params.vent_spread = 0.0;
         }
-        w.params.streamline = 0.0;
+        w.params.wall_density = 0.0;
+        w.params.brain_wires = 0;
+        w.params.body_thrust = 0.0;
+        w.genomes.iter_mut().flatten().for_each(|s| s.g.brain = brain::Brain::default());
+        if version < 12 {
+            w.params.streamline = 0.0;
+        }
         if version < 11 {
             w.params.scent_range = 0.0;
             w.params.motor_wobble = 0.0;
@@ -381,12 +389,23 @@ mod tests {
 
     /// Одно тело с чертежом в пустом сытом мире.
     fn lone_body(plan: &[(i8, i8, CellType)], world_size: f32) -> World {
-        let p = Params { world_size, initial_cells: 0, min_cells: 0, plan_mutation: 0.0, vents: 0, ..small() };
+        let p = Params {
+            world_size,
+            initial_cells: 0,
+            min_cells: 0,
+            plan_mutation: 0.0,
+            brain_mutation: 0.0,
+            wall_density: 0.0,
+            vents: 0,
+            ..small()
+        };
         let mut w = World::new(p, 31);
         w.spawn_random();
         w.cells[0].kind = plan[0].2;
         let g = &mut w.genomes[0].as_mut().unwrap().g;
         g.plan = plan::Plan(plan.iter().map(|&(q, r, kind)| plan::Slot { q, r, kind }).collect());
+        // Мозг соберётся из генов заново, уже под этот чертёж.
+        g.brain = brain::Brain::default();
         g.b2[genome::O_DIVIDE] = 9.0;
         w
     }
@@ -478,6 +497,8 @@ mod tests {
             w.params.max_cells = FISH.len();
             w.params.motor_wobble = 0.0;
             w.params.streamline = streamline;
+            // Слабый мотор: иначе оба тела упрутся в предел скорости.
+            w.params.motor_force = 2.0;
             w.genomes[0].as_mut().unwrap().g.bias[CellType::Motor as usize] = 2.0;
             feed(&mut w, 600);
             assert_eq!(w.alive_count, FISH.len());
@@ -487,6 +508,61 @@ mod tests {
             }
         }
         assert!(path[0] > path[1] * 1.3, "ход с обтекаемостью и без: {path:?}");
+    }
+
+    /// Моторы толкают всё тело: два рядом дают ход, а один сбоку разворачивает. Раньше сильный мотор
+    /// проваливался внутрь тела, и тело с двумя моторами топталось на месте.
+    #[test]
+    fn motors_move_and_turn_the_whole_body() {
+        use CellType::{Motor, Mouth};
+        // Два мотора на корме и один на левом боку у носа.
+        const SHIP: [(i8, i8, CellType); 9] = [
+            (0, 0, Mouth),
+            (1, 0, Mouth),
+            (2, 0, Mouth),
+            (0, 1, Mouth),
+            (1, 1, Mouth),
+            (1, -1, Mouth),
+            (2, -1, Mouth),
+            (-1, 0, Motor),
+            (1, 2, Motor),
+        ];
+        let mut w = lone_body(&SHIP, 1600.0);
+        w.params.max_cells = SHIP.len();
+        w.params.motor_wobble = 0.0;
+        feed(&mut w, 700);
+        assert_eq!(w.alive_count, SHIP.len());
+        let slot = |w: &World, k: u16| w.cells.iter().position(|c| c.alive && c.slot == k).unwrap();
+        let (stern, side, tail, nose) = (slot(&w, 7), slot(&w, 8), slot(&w, 0), slot(&w, 2));
+        let mut run = |w: &mut World, stern_bias: f32, side_bias: f32| {
+            let g = &mut w.genomes[0].as_mut().unwrap().g;
+            g.brain.wires.clear();
+            g.brain.nodes[7].bias = stern_bias;
+            g.brain.nodes[8].bias = side_bias;
+            w.cells.iter_mut().for_each(|c| c.syn.clear());
+            let (mut path, mut turn) = (0.0, 0.0);
+            for t in 0..150 {
+                let nose_at = |w: &World| wrap_delta(w.cells[nose].pos - w.cells[tail].pos, 1600.0);
+                let before = nose_at(w);
+                w.cells.iter_mut().for_each(|c| {
+                    c.energy = 1.5;
+                    c.age = 100;
+                });
+                w.step();
+                if t >= 50 {
+                    let v = w.cells.iter().filter(|c| c.alive).map(|c| c.vel).sum::<Vec2>() / SHIP.len() as f32;
+                    path += v.dot(nose_at(w).normalize());
+                    turn += before.angle_to(nose_at(w));
+                }
+            }
+            (path / 100.0, turn)
+        };
+        let (speed, _) = run(&mut w, 2.0, 0.0);
+        assert!(speed > 0.5, "ход вперёд {speed} px за тик");
+        let (_, right) = run(&mut w, 0.0, 2.0);
+        let (_, left) = run(&mut w, 0.0, -2.0);
+        assert!(right < -0.3 && left > 0.3, "повороты {right} и {left}");
+        assert!(w.cells[stern].alive && w.cells[side].alive);
     }
 
     /// Простейшее зрячее тело (сенсор рядом с мотором) по запаху доплывает до далёкой еды, а без запаха нет.
@@ -516,6 +592,7 @@ mod tests {
             let size = w.params.world_size;
             let food = (w.cells[nose].pos + w.cells[nose].out_dir * 500.0).rem_euclid(Vec2::splat(size));
             w.vents[0].pos = food;
+            end[k] = f32::MAX;
             for _ in 0..1500 {
                 w.nutrients.data.fill(0.0);
                 w.nutrients.add(food, 5.0);
@@ -524,10 +601,51 @@ mod tests {
                     c.age = 100;
                 });
                 w.step();
+                // Доплыв, тело по инерции проскакивает дальше, поэтому считается самое близкое место.
+                end[k] = end[k].min(wrap_delta(w.cells[nose].pos - food, w.params.world_size).length());
             }
-            end[k] = wrap_delta(w.cells[nose].pos - food, w.params.world_size).length();
         }
-        assert!(end[0] < 150.0 && end[1] > 350.0, "до еды осталось: с запахом {:.0}, без {:.0}", end[0], end[1]);
+        assert!(end[0] < 50.0 && end[1] > 250.0, "до еды осталось: с запахом {:.0}, без {:.0}", end[0], end[1]);
+    }
+
+    /// Предок-штурман находит еду в любой стороне, а не только прямо по курсу.
+    #[test]
+    fn helmsman_finds_food_on_any_side() {
+        let (plan, brain) = brain::Brain::helmsman();
+        assert!(brain.fits(&plan) && plan.is_connected());
+        let mut found = 0;
+        for side in 0..6 {
+            let slots: Vec<_> = plan.0.iter().map(|s| (s.q, s.r, s.kind)).collect();
+            let mut w = lone_body(&slots, 1600.0);
+            w.params.max_cells = slots.len();
+            let g = &mut w.genomes[0].as_mut().unwrap().g;
+            g.brain = brain.clone();
+            g.plasticity = [0.0; 5];
+            feed(&mut w, 300);
+            assert_eq!(w.alive_count, slots.len());
+            w.params.vents = 1;
+            w.params.vent_speed = 0.0;
+            w.step();
+            w.vents[0].life = 1_000_000;
+            w.vents[0].age = 500_000;
+            let start = w.cells.iter().find(|c| c.alive).unwrap().pos;
+            let food = (start + Vec2::from_angle(side as f32 * 1.05) * 400.0).rem_euclid(Vec2::splat(1600.0));
+            w.vents[0].pos = food;
+            for _ in 0..2000 {
+                w.nutrients.data.fill(0.0);
+                w.nutrients.add(food, 5.0);
+                w.cells.iter_mut().for_each(|c| {
+                    c.energy = 1.5;
+                    c.age = 100;
+                });
+                w.step();
+                if w.cells.iter().any(|c| c.alive && wrap_delta(c.pos - food, 1600.0).length() < 50.0) {
+                    found += 1;
+                    break;
+                }
+            }
+        }
+        assert!(found >= 5, "доплыл {found} раз из 6");
     }
 
     /// Любая цепочка мутаций оставляет чертёж связным, без наложений и в пределах размера.
@@ -575,6 +693,110 @@ mod tests {
         assert!(w.alive_count > 0);
     }
 
+    /// Любая цепочка мутаций тела и мозга оставляет мозг годным: свои настройки у каждого места,
+    /// связи только между нервными клетками, без повторов и сверх предела.
+    #[test]
+    fn mutated_brains_fit_the_body() {
+        let mut rng = rng::Rng::new(6);
+        let mut most = 0;
+        for id in 0..100 {
+            let mut g = Genome::random(&mut rng, id);
+            g.plan = plan::Plan::random(&mut rng, 25);
+            g.brain = brain::Brain::from_genome(&g);
+            for _ in 0..300 {
+                if rng.chance(0.5) {
+                    let old = g.plan.clone();
+                    g.plan.mutate(&mut rng, 25);
+                    g.brain.follow(&old, &g.plan, &mut rng);
+                }
+                g.brain.mutate(&g.plan, &mut rng, 60);
+                assert!(g.brain.fits(&g.plan));
+                let mut seen = std::collections::HashSet::new();
+                for x in &g.brain.wires {
+                    let kind = |k: u16| g.plan.0[k as usize].kind;
+                    assert!(kind(x.from).is_neural() && kind(x.to).is_neural() && x.from != x.to && x.w.is_finite());
+                    assert!(seen.insert((x.from, x.to)), "двойная связь");
+                    assert!(g.brain.wires.iter().filter(|y| y.to == x.to).count() <= brain::MAX_INPUTS);
+                }
+                most = most.max(g.brain.wires.len());
+            }
+        }
+        assert!(most >= 15, "мозги не растут: {most}");
+    }
+
+    /// Связи живого тела — ровно те, что в генах: и у выросшего из одной клетки, и у зажившего, и у детей.
+    #[test]
+    fn bodies_are_wired_by_the_genes() {
+        let mut w = lone_body(&FISH, 600.0);
+        w.params.syn_budget = 1e9;
+        let g = &mut w.genomes[0].as_mut().unwrap().g;
+        g.plasticity[0] = 0.0;
+        g.brain = brain::Brain::from_genome(g);
+        g.brain.wires.clear();
+        // Глаз → нейрон → мотор и ещё один глаз прямо на мотор через всё тело.
+        for (from, to, w) in [(2, 1, 1.5), (1, 4, -0.7), (3, 4, 0.9)] {
+            g.brain.wires.push(brain::Wire { from, to, w });
+        }
+        feed(&mut w, 900);
+        w.components();
+        let mut adults = 0;
+        for i in 0..w.cells.len() {
+            let c = &w.cells[i];
+            if !c.alive || c.org_size as usize != FISH.len() {
+                continue;
+            }
+            let mut have: Vec<(u16, f32)> = c.syn.iter().map(|s| (w.resolve(s.pre).unwrap().slot, s.w)).collect();
+            have.sort_by(|a, b| a.0.cmp(&b.0));
+            let want: Vec<(u16, f32)> =
+                [(1, 4, -0.7), (2, 1, 1.5), (3, 4, 0.9)].iter().filter(|x| x.1 == c.slot).map(|x| (x.0, x.2)).collect();
+            // Дети могут учиться (гены пластичности мутируют), и веса у них уплывают; у основателя они точные.
+            let founder = w.genome(c.genome).generation == 0;
+            let same = |a: &(u16, f32), b: &(u16, f32)| a.0 == b.0 && (!founder || a.1 == b.1);
+            assert!(have.len() == want.len() && have.iter().zip(&want).all(|(a, b)| same(a, b)), "{have:?} {want:?}");
+            adults += (c.slot == 0) as u32;
+        }
+        assert!(adults >= 3, "взрослых тел {adults}");
+    }
+
+    /// Стена держит плывущее тело, глаз видит её заранее, а рядом с краем карты всё работает так же.
+    #[test]
+    fn walls_stop_swimmers_and_are_seen() {
+        for x in [300.0, 4.0] {
+            let mut w = lone_body(&FISH, 600.0);
+            w.params.max_cells = FISH.len();
+            w.params.motor_wobble = 0.0;
+            let g = &mut w.genomes[0].as_mut().unwrap().g;
+            g.bias[CellType::Motor as usize] = 2.0;
+            g.syn_init = [[0.0; NUM_TYPES]; NUM_TYPES];
+            feed(&mut w, 600);
+            // Кольцо стен вокруг тела: за тысячу тиков оно в любую сторону упрётся.
+            let centre = Vec2::new(x, 300.0);
+            let shift = centre - w.cells.iter().find(|c| c.alive && c.slot == 0).unwrap().pos;
+            w.cells.iter_mut().for_each(|c| c.pos = (c.pos + shift).rem_euclid(Vec2::splat(600.0)));
+            let corner = |k: i32| centre + Vec2::from_angle(k as f32 * std::f32::consts::TAU / 6.0) * 150.0;
+            let ring = (0..6).map(|k| walls::Wall { a: corner(k), b: corner(k + 1) }).collect();
+            let p = w.params.clone();
+            w.walls.set(ring, &p);
+            assert!(w.walls.ahead(centre, Vec2::X, 80.0) == 0.0);
+            let near = w.walls.ahead(centre + Vec2::Y * 70.0, Vec2::Y, 80.0);
+            assert!(near > 0.2 && near < 0.6, "стена в 50 px: {near}");
+            assert!(w.walls.ahead(centre + Vec2::Y * 70.0, -Vec2::Y, 80.0) == 0.0);
+            let mut farthest = 0.0f32;
+            for _ in 0..1000 {
+                w.cells.iter_mut().for_each(|c| {
+                    c.energy = 1.5;
+                    c.age = 100;
+                });
+                w.step();
+                for c in w.cells.iter().filter(|c| c.alive) {
+                    assert!(w.walls.distance(c.pos) > c.radius() - 3.0, "клетка в стене");
+                    farthest = farthest.max(wrap_delta(c.pos - centre, 600.0).length());
+                }
+            }
+            assert!(farthest > 80.0 && farthest < 150.0, "дошло до {farthest}");
+        }
+    }
+
     #[test]
     fn save_load_roundtrip() {
         let mut w = World::new(small(), 3);
@@ -585,8 +807,10 @@ mod tests {
         w.save(&path).unwrap();
         let mut w2 = World::load(&path).unwrap();
         assert!(w.cells.iter().zip(&w2.cells).all(|(a, b)| a.slot == b.slot));
+        assert!(!w.walls.is_empty() && w.walls.list == w2.walls.list);
         for (a, b) in w.genomes.iter().zip(&w2.genomes) {
             assert_eq!(a.as_ref().map(|g| &g.g.plan), b.as_ref().map(|g| &g.g.plan));
+            assert_eq!(a.as_ref().map(|g| &g.g.brain), b.as_ref().map(|g| &g.g.brain));
         }
         for _ in 0..50 {
             w.step();

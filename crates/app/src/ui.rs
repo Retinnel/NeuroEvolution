@@ -410,7 +410,18 @@ fn params_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState) {
             .on_hover_text("Насколько крупный кусает мелкого сильнее, чем мелкий крупного. 0 — размер хищника не важен.");
         ui.add(egui::Slider::new(&mut p.size_saving, 0.0..=0.6).text("экономия крупного тела"))
             .on_hover_text("Насколько меньше энергии тратит клетка в большом теле. В природе около 0.25.");
+        ui.add(egui::Slider::new(&mut p.wall_density, 0.0..=20.0).text("стены"))
+            .on_hover_text("Сколько каменных гряд на участке 1000×1000. Стены ставятся заново, как только сдвинешь.");
+        ui.add(egui::Slider::new(&mut p.wall_length, 50.0..=1000.0).text("длина стен"));
+        ui.add(egui::Slider::new(&mut p.wall_sight, 0.0..=300.0).text("видимость стен"))
+            .on_hover_text("С какого расстояния глаз замечает стену перед собой.");
+        ui.add(egui::Slider::new(&mut p.brain_wires, 0..=300).text("врождённый мозг, связей до"))
+            .on_hover_text("Дети наследуют точную схему мозга: чутьё каждого глаза и вес каждой связи.\n0 — прежний закон: веса общие на пару типов клеток.");
+        ui.add(egui::Slider::new(&mut p.brain_mutation, 0.0..=1.0).text("мутации мозга"))
+            .on_hover_text("Как часто у детёныша меняется мозг.");
         ui.add(egui::Slider::new(&mut p.motor_force, 0.0..=10.0).text("сила моторов"));
+        ui.add(egui::Slider::new(&mut p.body_thrust, 0.0..=1.0).text("тяга на всё тело"))
+            .on_hover_text("мотор толкает и поворачивает тело целиком: два мотора — уже руль; 0 — толкает только свою клетку");
         ui.add(egui::Slider::new(&mut p.streamline, 0.0..=1.0).text("обтекаемость"))
             .on_hover_text("Насколько легче крупному телу скользить в воде. 0 — чем больше тело, тем оно медленнее.");
         ui.add(egui::Slider::new(&mut p.motor_wobble, 0.0..=3.0).text("рыскание"))
@@ -664,6 +675,17 @@ fn brain_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, rec: 
                 if c.kind == CellType::Sensor {
                     ui.label(format!("стимул {:+.2}", c.stim));
                 }
+                if let Some(node) = world.brain_of(c).map(|b| &b.nodes[c.slot as usize]) {
+                    if c.kind == CellType::Sensor {
+                        let names = ["свет", "еда", "чужие впереди", "касание", "стена"];
+                        let felt = names.iter().zip(node.sense).filter(|(_, v)| v.abs() >= 0.1);
+                        let felt: Vec<_> = felt.map(|(n, v)| format!("{n} {v:+.1}")).collect();
+                        ui.label(format!("чует: {}", if felt.is_empty() { "ничего".into() } else { felt.join(" · ") }));
+                    }
+                    if c.kind.is_neural() {
+                        ui.label(format!("держит сигнал ~{:.0} тиков · сдвиг {:+.2}", 1.0 / node.rate, node.bias));
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("морфогены");
                     for k in 0..MORPHO {
@@ -708,6 +730,9 @@ fn brain_window(ctx: &egui::Context, sim: &mut SimState, st: &mut UiState, rec: 
                     "Рост синапсов: порог {:.3} · обрезка < {:.3} · макс. входов нейрона {} · аксон {:.0}",
                     genome.grow_threshold, genome.prune_threshold, genome.max_synapses, genome.axon_range
                 ));
+                if !genome.brain.nodes.is_empty() {
+                    ui.label(format!("Врождённых связей: {}", genome.brain.wires.len()));
+                }
                 let tu = genome.sensor_tuning;
                 ui.label(format!(
                     "Сенсоры: свет {:+.2} · еда {:+.2} · чужие впереди {:+.2} · касание {:+.2}",

@@ -7,6 +7,7 @@ use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, PrimitiveTopology, TextureDimension, TextureFormat};
 use bevy::sprite_render::AlphaMode2d;
+use sim::walls::{Wall, WALL_RADIUS};
 use sim::{wrap_delta, CellType};
 
 use crate::palette::{cell_rgba, type_rgb, ColorMode};
@@ -33,6 +34,9 @@ pub struct RenderHandles {
     bonds: Handle<Mesh>,
     field: Handle<Image>,
     field_sprite: Entity,
+    walls: Handle<Mesh>,
+    /// Какие стены сейчас в сетке `walls`: пересобирается, только когда они изменились.
+    drawn_walls: Vec<Wall>,
     frame: u64,
 }
 
@@ -102,6 +106,15 @@ pub fn setup_render(
     commands.spawn((Mesh2d(bonds.clone()), MeshMaterial2d(bond_mat), Transform::from_xyz(0.0, 0.0, 1.0), NoFrustumCulling));
     commands.spawn((Mesh2d(cells.clone()), MeshMaterial2d(cell_mat), Transform::from_xyz(0.0, 0.0, 2.0), NoFrustumCulling));
 
+    let walls = meshes.add(empty_mesh());
+    let wall_mat = materials.add(ColorMaterial { color: Color::WHITE, alpha_mode: AlphaMode2d::Opaque, ..default() });
+    commands.spawn((
+        Mesh2d(walls.clone()),
+        MeshMaterial2d(wall_mat),
+        Transform::from_xyz(0.0, 0.0, 0.5),
+        NoFrustumCulling,
+    ));
+
     let n = sim.world.nutrients.n as u32;
     let field = images.add(Image::new(
         Extent3d { width: n, height: n, depth_or_array_layers: 1 },
@@ -116,7 +129,15 @@ pub fn setup_render(
             Transform::from_xyz(w * 0.5, w * 0.5, 0.0),
         ))
         .id();
-    commands.insert_resource(RenderHandles { cells, bonds, field, field_sprite, frame: 0 });
+    commands.insert_resource(RenderHandles {
+        cells,
+        bonds,
+        field,
+        field_sprite,
+        walls,
+        drawn_walls: Vec::new(),
+        frame: 0,
+    });
 }
 
 pub fn update_cells(
@@ -210,6 +231,59 @@ pub fn update_cells(
     }
 }
 
+/// Стены: каждый кусок гряды — полоса с круглыми концами. Светлая кромка, тёмная середина.
+pub fn update_walls(sim: Res<SimState>, mut handles: ResMut<RenderHandles>, mut meshes: ResMut<Assets<Mesh>>) {
+    let list = &sim.world.walls.list;
+    if *list == handles.drawn_walls {
+        return;
+    }
+    let ws = sim.world.params.world_size;
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut col: Vec<[f32; 4]> = Vec::new();
+    let mut idx: Vec<u32> = Vec::new();
+    let layers = [(WALL_RADIUS, [0.20, 0.24, 0.32, 1.0], 0.0), (WALL_RADIUS - 2.5, [0.045, 0.055, 0.08, 1.0], 0.1)];
+    for (r, color, z) in layers {
+        for s in list {
+            // Мир замкнут: у стены на краю карты рисуется и вторая половина, с другой стороны.
+            let (lo, hi) = (s.a.min(s.b) - r, s.a.max(s.b) + r);
+            for (sx, sy) in (-1..=1).flat_map(|y| (-1..=1).map(move |x| (x, y))) {
+                let shift = Vec2::new(sx as f32, sy as f32) * ws;
+                if (lo + shift).max_element() > ws || (hi + shift).min_element() < 0.0 {
+                    continue;
+                }
+                let along = (s.b - s.a).normalize_or(Vec2::X);
+                let base = pos.len() as u32;
+                const ARC: usize = 8;
+                for (centre, dir) in [(s.b, along), (s.a, -along)] {
+                    for k in 0..=ARC {
+                        let turn = (k as f32 / ARC as f32 - 0.5) * std::f32::consts::PI;
+                        let p = centre + shift + Vec2::from_angle(turn).rotate(dir) * r;
+                        pos.push([p.x, p.y, z]);
+                        col.push(color);
+                    }
+                }
+                let count = pos.len() as u32 - base;
+                for k in 1..count - 1 {
+                    idx.extend_from_slice(&[base, base + k, base + k + 1]);
+                }
+            }
+        }
+    }
+    if pos.is_empty() {
+        pos = vec![[0.0; 3]; 3];
+        col = vec![[0.0; 4]; 3];
+        idx = vec![0, 1, 2];
+    }
+    let uv = vec![[0.5f32, 0.5]; pos.len()];
+    if let Some(mut m) = meshes.get_mut(&handles.walls) {
+        m.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+        m.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+        m.insert_attribute(Mesh::ATTRIBUTE_COLOR, col);
+        m.insert_indices(Indices::U32(idx));
+    }
+    handles.drawn_walls = sim.world.walls.list.clone();
+}
+
 fn lin_to_srgb8(x: f32) -> u8 {
     let x = x.clamp(0.0, 1.0);
     let s = if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 };
@@ -222,9 +296,15 @@ pub fn update_field(
     handles: Res<RenderHandles>,
     mut images: ResMut<Assets<Image>>,
     view: Res<ViewSettings>,
-    mut vis: Query<&mut Visibility>,
+    mut sprite: Query<(&mut Visibility, &mut Sprite, &mut Transform)>,
 ) {
-    if let Ok(mut v) = vis.get_mut(handles.field_sprite) {
+    let ws = sim.world.params.world_size;
+    if let Ok((mut v, mut s, mut tf)) = sprite.get_mut(handles.field_sprite) {
+        // Загружен мир другого размера: фон растягивается под него.
+        if s.custom_size != Some(Vec2::splat(ws)) {
+            s.custom_size = Some(Vec2::splat(ws));
+            tf.translation = Vec3::new(ws * 0.5, ws * 0.5, 0.0);
+        }
         let want = if view.show_field || view.show_light { Visibility::Visible } else { Visibility::Hidden };
         if *v != want {
             *v = want;
@@ -237,6 +317,9 @@ pub fn update_field(
     let n = world.nutrients.n;
     let cap = world.params.nutrient_cap.max(1e-3);
     let Some(mut img) = images.get_mut(&handles.field) else { return };
+    if img.width() != n as u32 {
+        img.resize(Extent3d { width: n as u32, height: n as u32, depth_or_array_layers: 1 });
+    }
     let Some(data) = img.data.as_mut() else { return };
     for y in 0..n {
         for x in 0..n {
