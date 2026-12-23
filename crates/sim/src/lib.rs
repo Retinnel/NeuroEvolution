@@ -24,7 +24,18 @@ use glam::Vec2;
 /// Кратчайший вектор между точками на торе.
 #[inline]
 pub fn wrap_delta(d: Vec2, world: f32) -> Vec2 {
-    d - world * (d / world).round()
+    // То же, что `d - world * (d / world).round()`, но без медленного округления: зовётся на каждую пару соседей.
+    let axis = |d: f32| {
+        let a = d.abs();
+        if a < world * 0.5 {
+            d
+        } else if a < world * 1.49 {
+            d - world.copysign(d)
+        } else {
+            d - world * (d / world).round()
+        }
+    };
+    Vec2::new(axis(d.x), axis(d.y))
 }
 
 #[inline]
@@ -38,6 +49,18 @@ mod tests {
 
     fn small() -> Params {
         Params { world_size: 600.0, initial_cells: 200, min_cells: 50, max_cells: 3000, ..Default::default() }
+    }
+
+    #[test]
+    fn wrapping_matches_its_definition() {
+        let mut rng = rng::Rng::new(1);
+        for world in [600.0f32, 3600.0] {
+            for k in 0..200_000 {
+                let edge = [0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5];
+                let d = if k < 7 { edge[k] * world } else { rng.range(-3.0, 3.0) * world };
+                assert_eq!(wrap_delta(Vec2::new(d, -d), world).x, d - world * (d / world).round());
+            }
+        }
     }
 
     #[test]
